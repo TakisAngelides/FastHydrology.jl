@@ -217,55 +217,72 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
     @testset "till reservoir (Sect. 3.5)" begin
         @test till_void_ratio(p, 0.2e6) ≈ 0.41 atol = 0.01
         @test till_stress(p, till_void_ratio(p, 3e5)) ≈ 3e5 rtol = 1e-12
-        # T_t = 2.6 a (k_t = 1e-16) and 260 a (1e-18) for h_t = 5 m, N_t = 0.1 MPa
-        @test isapprox(till_consolidation_time(p, 1e5, 5.0, 1e-16) / YR, 2.6; rtol = 0.1)
-        @test isapprox(till_consolidation_time(p, 1e5, 5.0, 1e-18) / YR, 260; rtol = 0.1)
-        # Fig. 6d: 1.3 a at N_t = 0.2 MPa
-        @test isapprox(till_consolidation_time(p, 2e5, 5.0, 1e-16) / YR, 1.3; rtol = 0.1)
+        @test p.C_t ≈ 0.12 / log(10) rtol = 1e-12          # Eq. (18a) in ln: 0.12 per decade
+        # Eq. (19c): T_t = 3.2 a (k_t = 1e-16) and 320 a (1e-18) for the default h_t = 5 m, N_t = 0.1 MPa
+        @test isapprox(till_consolidation_time(p, 1e5, 5.0, 1e-16) / YR, 3.2; rtol = 0.05)
+        @test isapprox(till_consolidation_time(p, 1e5, 5.0, 1e-18) / YR, 320; rtol = 0.05)
+        @test till_consolidation_time(p, 1e5, 5.0, 1e-16) * p.B ≈
+              p.C_t * (1 - FastHydrology.till_water_content(p, 1e5)) * 25 * p.eta_w / (2e-16 * 1e5) rtol = 1e-12
         Nmin, Nmax = till_bounds(p, 1e7)
         @test till_void_ratio(p, Nmin) ≈ p.e_max && till_void_ratio(p, Nmax) ≈ p.e_min
         @test till_bounds(p, 1e5)[2] == 1e5
         # Relaxation towards N, exponential with T_t; water absorbed when N_t > N
         T_t = till_consolidation_time(p, 3e5, 5.0, 1e-16)
-        N_new, demand, dN_u, storage = till_relax(p, 3e5, 1e5, T_t, 5.0, 1e-16, 1e7, 0.0)
+        N_new, demand, dN_u, stiffness = till_relax(p, 3e5, 1e5, T_t, 5.0, 1e-16, 1e7, 0.0)
         @test N_new ≈ 1e5 + 2e5 * exp(-1) rtol = 1e-12
         @test demand > 0 && dN_u == 0
-        @test till_from_exchange(p, 3e5, demand, T_t, storage, 1e7) ≈ N_new rtol = 1e-10
+        # Eq. (28c) is the step average of Eq. (19a) along the exact solution
+        @test demand ≈ FastHydrology.till_exchange_rate(p, 3e5, 1e5, 5.0, 1e-16) * (1 - exp(-1)) rtol = 1e-12
+        @test till_from_exchange(p, 3e5, demand, T_t, stiffness, 1e7) ≈ N_new rtol = 1e-10
         # The exchange rate at the start matches Eq. (19a) for a short step
         dt = 1e-4 * T_t
         _, d, _, _ = till_relax(p, 3e5, 1e5, dt, 5.0, 1e-16, 1e7, 0.0)
         @test d ≈ FastHydrology.till_exchange_rate(p, 3e5, 1e5, 5.0, 1e-16) rtol = 1e-3
-        # Undrained response: B = 0.8, 1 m/a thinning lowers N_t by 1.8 kPa/a, without exchanging water
-        N_new, demand, dN_u, _ = till_relax(p, 3e5, 3e5, YR, 5.0, 1e-16, 1e7, -1 / YR)
-        @test -dN_u ≈ 0.2 * p.rho_i * p.g rtol = 1e-10
-        @test isapprox(-dN_u, 1.8e3; rtol = 0.01)
-        @test N_new ≈ 3e5 + dN_u rtol = 1e-12
-        @test demand == 0
-        # Eq. (28a): the undrained term is added after the decay, which uses T_t at the N_t the step starts from
-        dt = 0.7YR
-        N_new, demand, dN_u, storage = till_relax(p, 3e5, 1e5, dt, 5.0, 1e-16, 1e7, -3 / YR)
-        @test N_new ≈ 1e5 + 2e5 * exp(-dt / T_t) + dN_u rtol = 1e-12
-        @test till_from_exchange(p, 3e5, demand, dt, storage, 1e7, dN_u) ≈ N_new rtol = 1e-10
-        # Eq. (28b): the lagged exchange is the storage change of the Eq. (28a) step towards N^(j-1) in the
-        # bounds; for a short step and a small N_t - N, the rate of Eq. (19a) averaged over the step
+        # Undrained response: B = 0.8, 1 m/a thinning lowers N_t by 1.8 kPa/a; for a short step without
+        # exchanging water, over longer ones the till then relaxes back towards N, taking up water (Eq. 19b)
+        dt = 1e-3YR
+        N_new, demand, dN_u, _ = till_relax(p, 3e5, 3e5, dt, 5.0, 1e-16, 1e7, -1 / YR)
+        @test -dN_u / dt * YR ≈ 0.2 * p.rho_i * p.g rtol = 1e-10
+        @test isapprox(-dN_u / dt * YR, 1.8e3; rtol = 0.01)
+        @test N_new ≈ 3e5 + dN_u rtol = 1e-6
+        @test abs(demand) * dt < 1e-3 * abs(dN_u) / stiffness
+        N_new, demand, dN_u, _ = till_relax(p, 3e5, 3e5, 100T_t, 5.0, 1e-16, 1e7, -1 / YR)
+        @test N_new ≈ 3e5 - 0.2 * p.rho_i * p.g * T_t / YR rtol = 1e-8     # N_t^dagger, Eq. (28a)
+        @test demand < 0          # thinning lowers N_t below N: the till releases water
+        # Eqs. (28a)-(28b) are the exact solution of Eq. (19b) for N, T_t and dH/dt held over the step
         FH = FastHydrology
-        c = FH.till_relax_coefficients(p, 3e5, dt, 5.0, 1e-16, 1e7, 0.0)
-        @test FH.till_lagged_exchange(p, c, 1e5) == FH.till_relax_to(p, c, 1e5)[2]
+        for (N_t, N, dH, dtk) in ((3e5, 1e5, -3 / YR, 0.7YR), (1e5, 4e5, 2 / YR, 3YR), (2e5, 2e5, 5 / YR, 0.1YR))
+            c = FH.till_relax_coefficients(p, N_t, dtk, 5.0, 1e-16, 1e7, dH)
+            drive = (1 - p.B) * p.rho_i * p.g * dH
+            n = 200_000; h = dtk / n; x = N_t; m = 0.0
+            for _ in 1:n            # RK4 for N_t, trapezoid for the mean of Eq. (19a)
+                f(y) = -(y - N) / c.T_t + drive
+                k1 = f(x); k2 = f(x + h / 2 * k1); k3 = f(x + h / 2 * k2); k4 = f(x + h * k3)
+                xn = x + h / 6 * (k1 + 2k2 + 2k3 + k4)
+                m += h / 2 * (FH.till_exchange_rate(p, x, N, 5.0, 1e-16) + FH.till_exchange_rate(p, xn, N, 5.0, 1e-16))
+                x = xn
+            end
+            N_new, demand = FH.till_relax_to(p, c, N)
+            @test N_new ≈ x rtol = 1e-9
+            @test demand ≈ m / dtk rtol = 1e-6
+        end
+        # Eq. (29): the exchange of Eq. (28c), applied in full, takes the till to the Eq. (28b) value, for
+        # any step and ice-load change; a bounded exchange leaves the till where it applies less
+        for N_t in (2e4, 1e5, 1e6), N_lag in (0.0, 5e4, 2e5, 1e6, 3e6), k_t in (1e-18, 1e-16, 1e-14),
+            dtk in (0.01YR, YR, 10YR), dH in (0.0, -2 / YR, 2 / YR)
+            c = FH.till_relax_coefficients(p, N_t, dtk, 5.0, k_t, 1e7, dH)
+            N_rel, ex = FH.till_relax_to(p, c, N_lag)
+            @test FH.till_lagged_exchange(p, c, N_lag) == ex
+            @test till_from_exchange(p, N_t, ex, dtk, c.stiffness, 1e7, c.dN_u) ≈ N_rel rtol = 1e-10
+            dH == 0 && @test min(N_t, clamp(N_lag, c.N_min, c.N_max)) * (1 - 1e-10) <= N_rel <=
+                             max(N_t, clamp(N_lag, c.N_min, c.N_max)) * (1 + 1e-10)
+            ex > 0 && @test till_from_exchange(p, N_t, ex / 2, dtk, c.stiffness, 1e7, c.dN_u) >= N_rel
+        end
+        c = FH.till_relax_coefficients(p, 3e5, YR, 5.0, 1e-16, 1e7, 0.0)
         @test FH.till_lagged_exchange(p, c, 0.0) ≈ FH.till_lagged_exchange(p, c, c.N_min) rtol = 1e-12
         @test FH.till_lagged_exchange(p, c, 3e5) == 0
-        cs = FH.till_relax_coefficients(p, 3e5, 1e-3T_t, 5.0, 1e-16, 1e7, 0.0)
-        @test FH.till_lagged_exchange(p, cs, 2.97e5) ≈
-              FH.till_exchange_rate(p, 3e5, 2.97e5, 5.0, 1e-16) * T_t / cs.dt * (-expm1(-cs.dt / T_t)) rtol = 1e-2
-        # ... so that, applied in full through the storage law, it takes the till to the Eq. (28a) value,
-        # between N_t^(j) and N^(j-1), for any step (the linear rate overshot N^(j-1), up to N_max)
-        for N_t in (2e4, 1e5, 1e6), N_lag in (0.0, 5e4, 2e5, 1e6, 3e6), k_t in (1e-18, 1e-16, 1e-14), dtk in (0.01YR, YR, 10YR)
-            c = FH.till_relax_coefficients(p, N_t, dtk, 5.0, k_t, 1e7, 0.0)
-            ex = FH.till_lagged_exchange(p, c, N_lag)
-            N_new = till_from_exchange(p, N_t, ex, dtk, c.storage, 1e7)
-            Nl = clamp(N_lag, c.N_min, c.N_max)
-            @test min(N_t, Nl) * (1 - 1e-10) <= N_new <= max(N_t, Nl) * (1 + 1e-10)
-            @test N_new ≈ FH.till_relax_to(p, c, N_lag)[1] rtol = 1e-10
-        end
+        # Eq. (27): the till releases at most (theta - theta_min) h_t / dt, theta_min at N_max
+        @test c.release_max ≈ (FH.till_water_content(p, 3e5) - FH.till_water_content(p, c.N_max)) * 5.0 / YR rtol = 1e-12
         # Stable for a step far longer than T_t: the till reaches N
         N_new, _, _, _ = till_relax(p, 3e5, 1e5, 1e4 * T_t, 5.0, 1e-16, 1e7, 0.0)
         @test N_new ≈ 1e5 rtol = 1e-10
@@ -449,15 +466,16 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test !mh.info.dissipation_held && isnan(mh.info.res_diss) && !mf.info.dissipation_held
             @test s_free.N == s_held.N && mf.chi == mh.chi
         end
-        # the failure it fixes: with till (kappa = 0.5) the first step of the margin keeps moving at the
-        # 1e-6 level with the free rule; the default holds the dissipation flux at sweep 10 and converges
+        # the failure it fixes: with till (kappa = 0.5) the first step of the margin (G = 10) keeps moving
+        # at the 1e-6 level with the free rule; the default holds the dissipation flux at sweep 10 and
+        # converges at the next sweep
         for kap in (0.5, 1.0)
             gf, sf = aguamenti_margin(); gh, sh = aguamenti_margin()
-            mf1 = aguamenti_model(gf; kappa = kap, G = 20.0, dissipation_rule = FreeDissipation())
-            mh1 = aguamenti_model(gh; kappa = kap, G = 20.0)
+            mf1 = aguamenti_model(gf; kappa = kap, G = 10.0, dissipation_rule = FreeDissipation())
+            mh1 = aguamenti_model(gh; kappa = kap, G = 10.0)
             step!(mf1, gf, sf, 1.0); step!(mh1, gh, sh, 1.0)
             @test !mf1.info.converged && mf1.info.iters == mf1.max_iters
-            @test mh1.info.converged && mh1.info.iters == HeldDissipation().after
+            @test mh1.info.converged && mh1.info.iters <= HeldDissipation().after + 1
             @test mh1.info.dissipation_held && mh1.info.res_diss < 1e-4
             @test maximum(abs.(sh.N .- sf.N)) <= 1e-4 * maximum(abs, sf.N)
         end
@@ -556,12 +574,12 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test mf.mdot_t[2, 2] ≈ 0 atol = 1e-20
             @test mf.freeze_deficit[2, 2] > 0
         end
-        # The exchange equals the change of stored till water
+        # The till follows the exchange applied, Eq. (29)
         mt = aguamenti_model(grid; kappa = 1.0, k_t = 1e-15, N_t0 = 1e6, G = 0.5)
-        e0 = till_void_ratio.(Ref(p), copy(mt.N_t))
+        Nt0 = copy(mt.N_t)
         step!(mt, grid, state, YR)
         g = 1:Nx-1
-        @test mt.mdot_t[g, :] .* YR ≈ mt.storage[g, :] .* (till_void_ratio.(Ref(p), mt.N_t[g, :]) .- e0[g, :]) rtol = 1e-8
+        @test mt.N_t[g, :] ≈ Nt0[g, :] .- mt.stiffness[g, :] .* mt.mdot_t[g, :] .* YR rtol = 1e-8
 
         # The dissipation melt is q Psi >= 0, also in a hollow of the potential
         gridb, stateb = aguamenti_margin(bump = 30.0)
@@ -718,8 +736,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         for c in wet
             T_t = till_consolidation_time(p, Nt0[c], mi.h_t[c], mi.k_t[c])
             Nmin, Nmax = till_bounds(p, mi.p_i[c])
-            N = clamp(mi.N_wet[c], Nmin, Nmax)
-            @test mi.N_t[c] ≈ N + (Nt0[c] - N) * exp(-dt / T_t) + (1 - p.B) * p.rho_i * p.g * dH[c] * dt rtol = 1e-6
+            N_dag = clamp(mi.N_wet[c], Nmin, Nmax) + (1 - p.B) * p.rho_i * p.g * dH[c] * T_t     # Eq. (28a)
+            @test mi.N_t[c] ≈ N_dag + (Nt0[c] - N_dag) * exp(-dt / T_t) rtol = 1e-6                # Eq. (28b)
         end
 
         # Lagged: Eq. (28b) at N^(j-1), bounded by the water available and by the water the till holds
@@ -758,7 +776,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         Nmin = till_bounds(p, 0.0)[1]
         @test all(Nmin - 1e-9 .<= ml.N_t[1:Nx-1, :] .<= ml.p_i[1:Nx-1, :] .+ 1e-6)
         @test all(ml.freeze_deficit .>= 0)
-        # the till stores the exchange through its storage law: storage (e(N_t^(j+1)) - e(N_t^(j))) = mdot_t dt
+        # the till follows the exchange applied, Eq. (29): N_t^(j+1) = N_t^(j) - stiffness mdot_t dt
         for Nt_start in (1.5e6, 2e4)
             _, sl = aguamenti_margin()
             ml = aguamenti_model(grid; kappa = 1.0, k_t = 1e-14, N_t0 = Nt_start, G = 5.0, till_exchange = LaggedTillExchange())
@@ -770,7 +788,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             for c in findall(sl.mask .== GROUNDED)
                 Nmin, Nmax = till_bounds(p, ml.p_i[c])
                 Nmin < ml.N_t[c] < Nmax || continue
-                @test ml.storage[c] * (till_void_ratio(p, ml.N_t[c]) - till_void_ratio(p, Nt0[c])) ≈ ml.mdot_t[c] * dt rtol = 1e-10 atol = 1e-15
+                @test ml.N_t[c] ≈ Nt0[c] - ml.stiffness[c] * ml.mdot_t[c] * dt rtol = 1e-10
             end
         end
         # for short steps the two exchanges agree: N^(j-1) and the N of the end of the step differ little
@@ -1024,28 +1042,25 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test err[10.0] < 1 && err[100.0] < 1
     end
 
-    @testset "v2 Appendix A4: steady undrained offset under thinning, (1 - B) rho_i g r T_t" begin
-        # r = 1 m/a: 2.3, 24 and 236 kPa for k_t = 1e-16, 1e-17, 1e-18 (h_t = 5 m), with T_t of Eq. (19c) at
-        # N_t = 0.2 MPa, the value of the Fig. 6 caption (code: 2.364, 23.64, 236.4 kPa; 0.1 or 0.3 MPa would
-        # give about 2x or 0.7x). The first is 3 % above v2's 2.3 kPa (2.4 when rounded).
+    @testset "v2_fix Appendix A4: steady undrained offset under thinning, (1 - B) rho_i g r T_t" begin
+        # r = 1 m/a: 3, 30 and 295 kPa for k_t = 1e-16, 1e-17, 1e-18 (h_t = 5 m), with T_t of Eq. (19c) at
+        # N_t = 0.2 MPa, the value of the Fig. 6 caption (code: 2.955, 29.55, 295.5 kPa).
         r = 1 / YR
         rate = (1 - p.B) * p.rho_i * p.g * r
-        for (k_t, offset_v2) in ((1e-16, 2.3e3), (1e-17, 24e3), (1e-18, 236e3))
+        for (k_t, offset) in ((1e-16, 3e3), (1e-17, 30e3), (1e-18, 295e3))
             T_t = till_consolidation_time(p, 0.2e6, 5.0, k_t)
-            @test rate * T_t ≈ offset_v2 rtol = 0.03
-            @test rate * T_t ≈ 2.364128e3 * (1e-16 / k_t) rtol = 1e-6
-            # the Eq. (28a) step (relaxation, then the undrained term) holds a discrete offset
-            # rate dt/(1 - exp(-dt/T_t)) = rate T_t (1 + dt/(2 T_t) + ...), which tends to it for dt << T_t
-            dt = T_t / 1000
-            N, N_t = 0.3e6, 0.3e6
-            for _ in 1:40_000
-                N_t = FastHydrology.till_exponential_step(N_t, N, exp(-dt / T_t), -rate * dt)
+            @test rate * T_t ≈ offset rtol = 0.02
+            @test rate * T_t ≈ 2.364128e3 / p.B * (1e-16 / k_t) rtol = 1e-6
+            # the exact step of Eqs. (28a)-(28b) holds the offset for any dt
+            for dt in (T_t / 1000, T_t, 10T_t)
+                N, N_t = 0.3e6, 0.3e6
+                for _ in 1:round(Int, 40T_t / dt)
+                    N_t = FastHydrology.till_exponential_step(N_t, N, exp(-dt / T_t), -rate * T_t)
+                end
+                @test N - N_t ≈ rate * T_t rtol = 1e-9
             end
-            @test N - N_t ≈ rate * dt / (-expm1(-dt / T_t)) rtol = 1e-9
-            @test N - N_t ≈ rate * T_t rtol = 1e-3
         end
-        # the full till step (T_t at the current N_t, bounds) settles at the same offset, and at the discrete
-        # offset of the T_t it ends with
+        # the full till step (T_t at the current N_t, bounds) settles at the offset of the T_t it ends with
         k_t, dt = 1e-16, 0.01YR
         T_t = till_consolidation_time(p, 0.2e6, 5.0, k_t)
         N = 0.2e6 + rate * T_t
@@ -1055,16 +1070,20 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         end
         @test N_t ≈ 0.2e6 rtol = 2e-3
         T_end = till_consolidation_time(p, N_t, 5.0, k_t)
-        @test (N - N_t) / (rate * dt) ≈ 1 / (-expm1(-dt / T_end)) rtol = 1e-6
-        # N_t from 0.3 to 0.1 MPa (h_t = 5 m): v2 quotes 0.3 m of water exchanged. The code's storage law, the
-        # water (1 - theta) h_t de of Appendix D3 with theta at the start, gives 0.21 m (taken up by the till,
-        # a positive exchange: it softens); the change of theta h_t would be 0.14 m. Pinned as the code's
-        # value (an open question for the author).
+        @test N - N_t ≈ rate * T_end rtol = 1e-6
+        # N_t from 0.3 to 0.1 MPa (h_t = 5 m): v2_fix quotes 0.21 m of water taken up, the storage law
+        # (1 - theta) h_t de (Appendix D3). Eqs. (19a)-(19c) exchange 1/B times the storage law,
+        # (1 - theta) h_t de / B: 0.25 m over many short steps (an inconsistency of v2_fix, B = 0.8).
         e3, e1 = till_void_ratio(p, 0.3e6), till_void_ratio(p, 0.1e6)
-        co = FastHydrology.till_relax_coefficients(p, 0.3e6, 1.0, 5.0, k_t, 1e7, 0.0)
-        @test co.storage * (e1 - e3) ≈ 0.2055 rtol = 1e-3
-        _, demand, _, _ = till_relax(p, 0.3e6, 0.1e6, 1e6 * YR, 5.0, k_t, 1e7, 0.0)
-        @test demand * 1e6 * YR ≈ 0.2055 rtol = 1e-3
+        @test (1 - FastHydrology.till_water_content(p, 0.3e6)) * 5.0 * (e1 - e3) ≈ 0.2055 rtol = 1e-3
+        dt, N_t, W = 0.01YR, 0.3e6, 0.0
+        for _ in 1:20_000
+            N_t, d, _, _ = till_relax(p, N_t, 0.1e6, dt, 5.0, k_t, 1e7, 0.0)
+            W += d * dt
+        end
+        @test N_t ≈ 0.1e6 rtol = 1e-6
+        @test W ≈ 5.0 * log((1 + e1) / (1 + e3)) / p.B rtol = 2e-3
+        @test isapprox(W, 0.25; rtol = 0.02)
     end
 
     @testset "sheet law option: turbulent law of GlaDS (Table B2, Appendix D1)" begin

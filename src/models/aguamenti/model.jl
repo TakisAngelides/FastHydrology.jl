@@ -97,31 +97,24 @@ WeightedRouting(; gamma0 = 0.5) = WeightedRouting(gamma0)
 $(TYPEDSIGNATURES)
 
 How the till exchange of a step is computed (`till_exchange` keyword of [`AguamentiHydroModel`](@ref)).
-Both bound it by the water available at the interface, `mdot_t <= mdot_b + I/dx` (Eqs. 9a, 27), and
-by the water the till holds above its densest state, `mdot_t >= -(1 - theta) h_t (e - e_min) / dt`
-(the storage law with the solids conserved, Appendix D3), with `e_min` the void ratio at `N_max`. v2's
-Eq. (27) writes `(theta - theta_min) h_t / dt` (a fixed `h_t`), which is `1 - theta_min = 1/(1 + e_min)`
-times this bound (0.77 for Table C2's `e_min = 0.3`); the till then follows from the storage law with the exchange actually applied (Sect. 4). A
-steady solve has no exchange (the till is in equilibrium with the interface).
+Both use the step-averaged exchange of Eq. (28c) towards `N_t^dagger` (Eq. 28a), bound it by the water
+available at the interface, `mdot_t <= mdot_b + I/dx`, and by the water the till holds above its densest
+state, `mdot_t >= -(theta - theta_min) h_t / dt` (Eqs. 9, 27; `theta_min` the water content at `N_max`),
+and advance the till with the exchange actually applied, Eq. (29), which is the exact Eq. (28b) value
+when the exchange is not limited. A steady solve has no exchange (the till is in equilibrium with the
+interface).
 
 - `ImplicitTillExchange()` (default): the uptake of each cell is solved together with its own flux
-  balance, during the routing: the till relaxes (Eq. 28a) towards the `N` of the water left in the cell
-  after its uptake (see `FastHydrology.TillUptake`). A deliberate deviation from
-  the lagged exchange of Eq. (28b): with a lagged `N`, the till of a cell that was wet asks for more
-  water than reaches it, the cell turns dry and its `N` jumps, and whole flow lines flip between wet
-  and dry from step to step.
-- `LaggedTillExchange()`: the exchange of Eqs. (27)-(28b) at `N^(j-1)`, the `state.N` the solve starts
-  from (as for [`WeightedRouting`](@ref): `N_slide`, so `min(N_t, p_i)` on a cell that was dry; on the
-  first step whatever `state.N` holds, `N = 0` for a fresh state, i.e. a till that loosens towards
-  `N_min`; call [`update_steady_state!`](@ref) first), clipped to the till bounds of Eq. (18). The
-  exchange is the storage change of the Eq. (28a) step towards that `N`, `(1 - theta) h_t (e(N_rel) -
-  e(N_t))/dt` with `T_t` at the till stress `N_t^(j)` the step starts from: for a short step and a
-  small `N_t - N` the step average of Eq. (19a), `2 k_t (N_t - N^(j-1))/(eta_w h_t) T_t/dt (1 -
-  exp(-dt/T_t))` (the literal Eq. 28b), but consistent with the logarithmic storage law, so that the
-  till never passes `N^(j-1)`: unless the routing limits the exchange (by the water available, or
-  `release_max`), `N_t^(j+1)` is the Eq. (28a) value, between `N_t^(j)` and `N^(j-1)`. (The linear rate
-  through the storage law drained more water than reaching `N^(j-1)` needs, and sent `N_t` past it, up
-  to `N_max`, for `dt` of order `T_t`.)
+  balance, during the routing: the exchange of Eq. (28c) is taken at the `N` of the water left in the
+  cell after its uptake (see `FastHydrology.TillUptake`). A deliberate deviation from the lagged `N` of
+  Eq. (28): with a lagged `N`, the till of a cell that was wet asks for more water than reaches it,
+  the cell turns dry and its `N` jumps, and whole flow lines flip between wet and dry from step to step.
+- `LaggedTillExchange()`: Eqs. (27)-(28c) at `N^(j-1)`, the `state.N` the solve starts from (as for
+  [`WeightedRouting`](@ref): `N_slide`, so `min(N_t, p_i)` on a cell that was dry; on the first step
+  whatever `state.N` holds, `N = 0` for a fresh state, i.e. a till that loosens towards `N_min`; call
+  [`update_steady_state!`](@ref) first).
+
+In both, the interfacial `N` is clipped to the till bounds of Eq. (18) before Eq. (28a).
 """
 abstract type AbstractTillExchange end
 
@@ -226,8 +219,8 @@ struct AguamentiWorkspace{A}
     # Till reservoir
     mdot_t   ::A  # till exchange, positive into the till [m/s], after the bound of Eq. (9a)
     demand   ::A  # exchange the till asks for before the bounds [m/s]: Eq. (28b) at N_lag (LaggedTillExchange), or the relaxation's at N_wet (ImplicitTillExchange, a diagnostic: the uptake is solved per cell, see TillUptake)
-    dN_u     ::A  # undrained increment of the till stress over this step, (1 - B) rho_i g dH [Pa] (Eq. 28a)
-    storage  ::A  # (1 - theta) h_t at the till stress the step starts from [m]
+    dN_u     ::A  # undrained increment of the till stress over this step, (1 - B) rho_i g dH [Pa] (Eqs. 19b, 29)
+    stiffness ::A # eta_w h_t / (2 k_t T_t) at the till stress the step starts from, Eq. (29) [Pa/m]
     refreeze ::A  # routed water refrozen in cold cells [m/s] (returned to the ice model as accretion)
     release_max ::A  # most water the till can release this step above its residual content, Eq. (9b) [m/s]
     freeze_deficit ::A  # freeze-on neither the routed water nor the till could supply [m/s] (for the ice model's accretion)
@@ -346,7 +339,7 @@ to the bounds), `chi0 = 0.0` (initial channel indicator).
 `glen_n = 3`, `rho_i = 917`, `rho_w = 1000`, `rho_sw = 1028`, `L_w = 3.35e5`, `eta_w = 1.8e-3`,
 `g = 9.81`, `h_r = 0.1`, `l_r = 2`, `h_rs = 0.02`, `l_rs = 0.5`, `c_d = 2/n^n`, `k_d = 1e-2`,
 `Re_c = 1000`, `c_e = 2/n^n`, `f = 0.1`, `alpha = 5/4`, `beta = 3/2`, `l_h = 10e3`, `l_s = 300`,
-`S_c = 0.045`, `drho_s = 1650`, `F_b = 5`, `kappa_c = 0.5`, `e_r = 0.69`, `N_r = 1e3`, `C_t = 0.12`,
+`S_c = 0.045`, `drho_s = 1650`, `F_b = 5`, `kappa_c = 0.5`, `e_r = 0.69`, `N_r = 1e3`, `C_t = 0.12/ln 10` (natural log, Eq. 18a),
 `e_max = 0.9`, `e_min = 0.3`, `B = 0.8`, `eps_u = 0.01`. The parameters of Table B2 (SHMIP, v2) are
 passed the same way, e.g. `rho_i = 910`, `c_0 = 100e3`, with `A_visc_in = 2.5e-25` and
 `abs_v_b_in = 1e-6` as fields.
@@ -457,7 +450,7 @@ function AguamentiHydroModel(
     # Canal
     l_s = 300.0, S_c = 0.045, drho_s = 1650.0,
     # Till strength and reservoir
-    F_b = 5.0, kappa_c = 0.5, e_r = 0.69, N_r = 1e3, C_t = 0.12, e_max = 0.9, e_min = 0.3, B = 0.8,
+    F_b = 5.0, kappa_c = 0.5, e_r = 0.69, N_r = 1e3, C_t = 0.12 / log(10), e_max = 0.9, e_min = 0.3, B = 0.8,
     # Flux balance
     eps_u = 0.01,
     # Element options

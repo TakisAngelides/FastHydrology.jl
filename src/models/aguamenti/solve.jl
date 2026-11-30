@@ -273,8 +273,7 @@ its uptake, so the uptake `u` [m/s] solves `u = demand(N(q(W - u dx dy)))`, wher
 routing's psi-to-q conversion of the cell at the outflow `out` (see [`uptake_flux_coefficients`](@ref)), `N(q)` is the flux balance with its regimes
 and grounding-line correction (Eqs. 20-23) at the channel indicator `chi` the option of
 [`AbstractUptakeChi`](@ref) selects (by default `chi^(j)`, the step's start), and `demand(N)` the
-exchange of the till relaxation over the step ([`till_relax`](@ref), Eq. 28a without the undrained
-term). The channel indicator is held within the root: advanced at `q(W - u dx dy)` it would let a
+step-averaged exchange of the till over the step ([`till_relax`](@ref), Eq. 28c). The channel indicator is held within the root: advanced at `q(W - u dx dy)` it would let a
 release open channels, raise `N` and release more, a second, spurious root. The right-hand side
 decreases with `u` (less water, higher `N`, a smaller demand), so the root is unique and found by
 Brent's method on `[-release_max, W/(dx dy)]`, to ~1e-12 of that bracket within `root_iters`
@@ -376,7 +375,7 @@ end
 $(TYPEDSIGNATURES)
 
 Till uptake of one cell over a step with [`LaggedTillExchange`](@ref), Eq. (27): the exchange of
-Eq. (28b) at the `N` of the previous step (`model.demand`, from [`update_till_storage!`](@ref)),
+Eq. (28c) at the `N` of the previous step (`model.demand`, from [`update_till_storage!`](@ref)),
 bounded by the water available in the cell, `W/(dx dy)`, when it is positive, and by the water the till
 holds above its residual content, `-release_max`, when it is negative.
 """
@@ -589,11 +588,10 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Per-cell till coefficients of a step (Eq. 28a): the undrained increment `dN_u`, the storage
-`(1 - theta) h_t` at the stress the step starts from, the most water the till can release before it
-reaches its densest state, `release_max = (1 - theta) h_t (e - e_min) / dt` (Eqs. 9b, 27 with the solids
-conserved, Appendix D3: v2's `(theta - theta_min) h_t / dt` for a fixed `h_t` is `1/(1 + e_min)` times
-this; `e_min` the void ratio at `N_max`), and the exchange the till asks for, `demand` (see
+Per-cell till coefficients of a step (Eqs. 27-29): the undrained increment `dN_u`, the stiffness
+`eta_w h_t/(2 k_t T_t)` of Eq. (29) at the stress the step starts from, the most water the till can
+release before it reaches its densest state, `release_max = (theta - theta_min) h_t / dt` (Eqs. 9b, 27;
+`theta_min` the water content at `N_max`), and the exchange the till asks for, `demand` (see
 [`AbstractTillExchange`](@ref)).
 Cold and off-mask cells, and hard beds, exchange nothing. A steady solve has no exchange.
 """
@@ -605,15 +603,15 @@ function update_till_storage!(model::AguamentiHydroModel, grid::AbstractHydroGri
             ws.demand[i, j] = z
             ws.release_max[i, j] = z
             ws.dN_u[i, j] = z
-            ws.storage[i, j] = one(z)
+            ws.stiffness[i, j] = z
             continue
         end
         dH = mode.dH_dt === nothing ? z : mode.dH_dt[i, j]
         c = till_relax_coefficients(p, ws.N_t[i, j], mode.dt, ws.h_t[i, j], ws.k_t[i, j], ws.p_i[i, j], dH)
         ws.demand[i, j] = till_demand(te, p, c, ws, i, j)
-        ws.release_max[i, j] = c.storage * max(c.e_0 - till_void_ratio(p, c.N_max), z) / mode.dt
+        ws.release_max[i, j] = c.release_max
         ws.dN_u[i, j] = c.dN_u
-        ws.storage[i, j] = c.storage
+        ws.stiffness[i, j] = c.stiffness
     end
     return nothing
 end
@@ -805,9 +803,9 @@ function step!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::Hydro
     p, ws = model.params, model.workspace
     @inbounds for j in 1:grid.Ny, i in 1:grid.Nx
         state.mask[i, j] == GROUNDED || continue
-        # Till: stored water changes by the bounded exchange, then the undrained increment (Eqs. 27, 28a).
+        # Till: advanced with the bounded exchange and the undrained increment (Eq. 29).
         if ws.cold[i, j] == 0 && ws.kappa[i, j] > 0
-            ws.N_t[i, j] = till_from_exchange(p, ws.N_t[i, j], ws.mdot_t[i, j], mode.dt, ws.storage[i, j], ws.p_i[i, j],
+            ws.N_t[i, j] = till_from_exchange(p, ws.N_t[i, j], ws.mdot_t[i, j], mode.dt, ws.stiffness[i, j], ws.p_i[i, j],
                                               ws.dN_u[i, j])
             # a dry cell slides on the till at its end-of-step stress (Eq. 24b)
             ws.dry[i, j] != 0 && (state.N[i, j] = min(ws.N_t[i, j], ws.p_i[i, j]))
