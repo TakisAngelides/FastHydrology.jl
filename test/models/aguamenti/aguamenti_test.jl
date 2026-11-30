@@ -629,6 +629,16 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test m.info.routing_builds == m.max_iters ÷ 2 && m.info.res_route > 0.1
         @test m.info.res_q <= m.rtol && m.info.res_N <= m.rtol
         @test all(isfinite, sb.N)
+        # route_rtol: a held graph within route_rtol of the final N counts as converged (default 0: never)
+        @test WeightedRouting().route_rtol == 0 && WeightedRouting(; route_rtol = 0.5) == WeightedRouting(0.5, 0.5)
+        @test_throws ArgumentError WeightedRouting(0.5, -0.1)
+        _, st = aguamenti_margin(bump = 20.0)
+        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.5), max_iters = 200)
+        @test FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
+        @test mt.info.converged && mt.info.res_route <= 0.5
+        _, st = aguamenti_margin(bump = 20.0)
+        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.01), max_iters = 200)
+        @test !FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
         # with a weaker feedback the graph settles on the N it produces
         _, sc = aguamenti_margin(bump = 20.0)
         mc = aguamenti_model(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(), max_iters = 100)

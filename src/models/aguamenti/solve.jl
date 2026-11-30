@@ -104,9 +104,14 @@ routing_residual(model::AguamentiHydroModel, ::AbstractRoutingPotential, grid, s
 routing_residual(model::AguamentiHydroModel, ::WeightedRouting, grid, state, ::SteadyMode, N_scale) =
     masked_max_abs_diff(grid, model.N_route, state.N, state.mask) / N_scale
 
-# Whether that graph has settled: the next rebuild would move N_route by less than `rtol` (relative).
+# Whether that graph has settled: the next rebuild would move N_route by less than `rtol` (relative), or
+# (WeightedRouting with `route_rtol > 0`) N_route is within `route_rtol` of N.
 routing_settled(model::AguamentiHydroModel, rp::AbstractRoutingPotential, grid, state, mode, N_scale) =
     !(model.routing_relaxation * routing_residual(model, rp, grid, state, mode, N_scale) > model.rtol)
+function routing_settled(model::AguamentiHydroModel, rp::WeightedRouting, grid, state, mode, N_scale)
+    res = routing_residual(model, rp, grid, state, mode, N_scale)
+    return !(model.routing_relaxation * res > model.rtol) || (rp.route_rtol > 0 && res <= rp.route_rtol)
+end
 
 
 """

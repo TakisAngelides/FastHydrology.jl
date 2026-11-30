@@ -20,7 +20,8 @@ Potential along which [`AguamentiHydroModel`](@ref) routes the cell flux `q` (Eq
   steady solve `N` and `chi` are those of the solve itself and the graph is rebuilt every sweep with
   `N` under-relaxed (as for `HydraulicRouting`), up to `max_iters ÷ 2` sweeps, after which it is held
   (the flow directions jump with `N`, and a strong feedback can make the graph cycle): the solve then
-  reports `converged = false` and the remaining gap in `model.info.res_route`. `gamma0 = 0` is
+  reports `converged = false` and the remaining gap in `model.info.res_route` (or `true` if that gap is
+  within the optional `route_rtol`). `gamma0 = 0` is
   `GeometricRouting()`.
 - `HydraulicRouting()`: the full reduced hydraulic potential `phi = phi0 - N` of Eq. (25a), so that
   the flow direction also responds to the effective pressure where `N` varies over a few cells
@@ -81,16 +82,25 @@ The solve records in `model.info` the largest ratio `G_gamma` of the unclipped c
 difference to that face bound (`> 1` where the clip acts), `sqrt(2) max(|dC/dx|, |dC/dy|) / Psi`: between
 Table A2's `G_gamma = gamma |grad N| / Psi` (gradient along a diagonal) and `sqrt(2)` times it (along an
 axis); and the number of cells the clip lowered (`clipped`).
+
+`route_rtol` (default 0) is a tolerance on that graph in a steady solve: the graph also counts as
+settled once the `N` it was built with is within `route_rtol` of the solve's `N` (relative to max `N`,
+the `model.info.res_route` of the solve), besides the default criterion `routing_relaxation *
+res_route <= rtol`. A graph held after `max_iters ÷ 2` sweeps within that distance then gives
+`converged = true`. With 0 only the default criterion applies.
 """
 struct WeightedRouting{T <: Real} <: AbstractRoutingPotential
     gamma0 ::T
-    function WeightedRouting{T}(gamma0::T) where {T <: Real}
+    route_rtol ::T
+    function WeightedRouting{T}(gamma0::T, route_rtol::T = zero(T)) where {T <: Real}
         gamma0 >= 0 || throw(ArgumentError("gamma0 must be nonnegative (got $gamma0)"))
-        return new{T}(gamma0)
+        route_rtol >= 0 || throw(ArgumentError("route_rtol must be nonnegative (got $route_rtol)"))
+        return new{T}(gamma0, route_rtol)
     end
 end
 WeightedRouting(gamma0::T) where {T <: Real} = WeightedRouting{T}(gamma0)
-WeightedRouting(; gamma0 = 0.5) = WeightedRouting(gamma0)
+WeightedRouting(gamma0::Real, route_rtol::Real) = (p = promote(gamma0, route_rtol); WeightedRouting{typeof(p[1])}(p...))
+WeightedRouting(; gamma0 = 0.5, route_rtol = 0) = route_rtol == 0 ? WeightedRouting(gamma0) : WeightedRouting(gamma0, route_rtol)
 
 
 """
