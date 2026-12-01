@@ -11,7 +11,7 @@ Potential along which [`AguamentiHydroModel`](@ref) routes the cell flux `q` (Eq
 - `GeometricRouting()` (default): the geometric potential `phi0`, as in K24 -- the interior limit of
   assumption A2, where `-grad(phi0 - N)` reduces to `-grad(phi0)`. The routing graph is built once
   per solve.
-- [`WeightedRouting`](@ref)`(; gamma0 = 0.5)`: the weighted potential of Eq. (26),
+- [`WeightedRouting`](@ref)`(; gamma0 = 0.5, route_rtol = 0, route_qmin = 0)`: the weighted potential of Eq. (26),
   `phi_w = phi0 - gamma N^(j-1)` with `gamma = gamma0 (1 - chi)`, the `N` of the previous step and the
   correction clipped so that its gradient never exceeds `Psi` (Eq. 26c). The feedback of `N` on the
   routing is kept where it is stabilizing (sheet and soft-bed branches) and removed in channelized
@@ -21,7 +21,7 @@ Potential along which [`AguamentiHydroModel`](@ref) routes the cell flux `q` (Eq
   `N` under-relaxed (as for `HydraulicRouting`), up to `max_iters ÷ 2` sweeps, after which it is held
   (the flow directions jump with `N`, and a strong feedback can make the graph cycle): the solve then
   reports `converged = false` and the remaining gap in `model.info.res_route` (or `true` if that gap is
-  within the optional `route_rtol`). `gamma0 = 0` is
+  within the optional `route_rtol`; `route_qmin` leaves cells with less flux out of that gap). `gamma0 = 0` is
   `GeometricRouting()`.
 - `HydraulicRouting()`: the full reduced hydraulic potential `phi = phi0 - N` of Eq. (25a), so that
   the flow direction also responds to the effective pressure where `N` varies over a few cells
@@ -88,19 +88,30 @@ settled once the `N` it was built with is within `route_rtol` of the solve's `N`
 the `model.info.res_route` of the solve), besides the default criterion `routing_relaxation *
 res_route <= rtol`. A graph held after `max_iters ÷ 2` sweeps within that distance then gives
 `converged = true`. With 0 only the default criterion applies.
+
+`route_qmin` (default 0, m^2/s) restricts that distance (`res_route`, and so whether the graph has
+settled) to grounded cells whose routed flux `q_in` exceeds it. A cell with almost no water (hard bed,
+`kappa = 0`, `q ~ 1e-8 m^2/s`) can flip between the dry and free-surface regimes from one graph to the
+next, which moves its `N` by up to the overburden with no effect on the flux field; `route_qmin ~ 1e-6`
+leaves such cells out. With 0 every grounded cell counts.
 """
 struct WeightedRouting{T <: Real} <: AbstractRoutingPotential
     gamma0 ::T
     route_rtol ::T
-    function WeightedRouting{T}(gamma0::T, route_rtol::T = zero(T)) where {T <: Real}
+    route_qmin ::T
+    function WeightedRouting{T}(gamma0::T, route_rtol::T = zero(T), route_qmin::T = zero(T)) where {T <: Real}
         gamma0 >= 0 || throw(ArgumentError("gamma0 must be nonnegative (got $gamma0)"))
         route_rtol >= 0 || throw(ArgumentError("route_rtol must be nonnegative (got $route_rtol)"))
-        return new{T}(gamma0, route_rtol)
+        route_qmin >= 0 || throw(ArgumentError("route_qmin must be nonnegative (got $route_qmin)"))
+        return new{T}(gamma0, route_rtol, route_qmin)
     end
 end
 WeightedRouting(gamma0::T) where {T <: Real} = WeightedRouting{T}(gamma0)
 WeightedRouting(gamma0::Real, route_rtol::Real) = (p = promote(gamma0, route_rtol); WeightedRouting{typeof(p[1])}(p...))
-WeightedRouting(; gamma0 = 0.5, route_rtol = 0) = route_rtol == 0 ? WeightedRouting(gamma0) : WeightedRouting(gamma0, route_rtol)
+WeightedRouting(gamma0::Real, route_rtol::Real, route_qmin::Real) =
+    (p = promote(gamma0, route_rtol, route_qmin); WeightedRouting{typeof(p[1])}(p...))
+WeightedRouting(; gamma0 = 0.5, route_rtol = 0, route_qmin = 0) =
+    route_rtol == 0 && route_qmin == 0 ? WeightedRouting(gamma0) : WeightedRouting(gamma0, route_rtol, route_qmin)
 
 
 """
@@ -391,7 +402,7 @@ independent of `N` the two are the same.
 
 # Keywords (routing, passed to the routing engine)
 
-`routing_potential = GeometricRouting()` (or [`WeightedRouting`](@ref)`(; gamma0 = 0.5)` for Eq. (26),
+`routing_potential = GeometricRouting()` (or [`WeightedRouting`](@ref)`(; gamma0 = 0.5, route_rtol = 0, route_qmin = 0)` for Eq. (26),
 or `HydraulicRouting()`, see [`AbstractRoutingPotential`](@ref)),
 `sliding_law = NoFrictionSlidingLaw()`, `routing_scheme = Warner()`, `coupling_length_kamb86 = 0.0`
 (the stress-gradient smoothing of K24, off by default), `dissipation_melt = true`, and

@@ -639,6 +639,21 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         _, st = aguamenti_margin(bump = 20.0)
         mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.01), max_iters = 200)
         @test !FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
+        # route_qmin: res_route only over cells with q_in > route_qmin (default 0: every grounded cell)
+        @test WeightedRouting().route_qmin == 0 && WeightedRouting(; route_qmin = 1e-6) == WeightedRouting(0.5, 0.0, 1e-6)
+        @test_throws ArgumentError WeightedRouting(0.5, 0.0, -1.0)
+        qcut = 0.5 * maximum(m.q_in)
+        rp = WeightedRouting(0.5, 0.0, qcut)
+        Ns = maximum(sb.N[sb.mask .== GROUNDED])
+        k = (sb.mask .== GROUNDED) .& (abs.(m.q_in) .> qcut)
+        @test FH.routing_residual(m, rp, grid, sb, FH.SteadyMode(), Ns) ≈ maximum(abs.(m.N_route[k] .- sb.N[k])) / Ns
+        @test FH.routing_residual(m, WeightedRouting(0.5, 0.0, 0.0), grid, sb, FH.SteadyMode(), Ns) ==
+              FH.routing_residual(m, WeightedRouting(), grid, sb, FH.SteadyMode(), Ns)
+        # a threshold above every flux leaves no cell: the held graph counts as settled
+        _, st = aguamenti_margin(bump = 20.0)
+        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.0, 1e3), max_iters = 200)
+        @test FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
+        @test mt.info.converged && mt.info.res_route == 0
         # with a weaker feedback the graph settles on the N it produces
         _, sc = aguamenti_margin(bump = 20.0)
         mc = aguamenti_model(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(), max_iters = 100)

@@ -101,8 +101,19 @@ end
 # Relative distance between the N the routing graph was built with and the final N (WeightedRouting in
 # a steady solve; NaN otherwise, where the graph is fixed over the solve or follows N_wet every sweep).
 routing_residual(model::AguamentiHydroModel, ::AbstractRoutingPotential, grid, state, mode, N_scale) = oftype(N_scale, NaN)
-routing_residual(model::AguamentiHydroModel, ::WeightedRouting, grid, state, ::SteadyMode, N_scale) =
-    masked_max_abs_diff(grid, model.N_route, state.N, state.mask) / N_scale
+# With `route_qmin > 0` only cells whose routed flux `q_in` exceeds it count: cells with almost no water,
+# where the regime (and N) can flip between dry and wet with no effect on the flux field, are left out.
+function routing_residual(model::AguamentiHydroModel, rp::WeightedRouting, grid, state, ::SteadyMode, N_scale)
+    rp.route_qmin > 0 || return masked_max_abs_diff(grid, model.N_route, state.N, state.mask) / N_scale
+    a, b, q, mask, qmin = model.N_route, state.N, model.q_in, state.mask, rp.route_qmin
+    best = zero(eltype(a))
+    @inbounds for i in eachindex(a, b, q, mask)
+        if mask[i] == GROUNDED && abs(q[i]) > qmin
+            best = max(best, abs(a[i] - b[i]))
+        end
+    end
+    return best / N_scale
+end
 
 # Whether that graph has settled: the next rebuild would move N_route by less than `rtol` (relative), or
 # (WeightedRouting with `route_rtol > 0`) N_route is within `route_rtol` of N.
