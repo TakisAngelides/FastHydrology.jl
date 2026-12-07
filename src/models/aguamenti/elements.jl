@@ -41,7 +41,7 @@ The turbulent sheet law of GlaDS (Werder et al., 2013) as used in SHMIP, `q = k_
 with `k_s` [m^(7/4) kg^(-1/2)] (Table B2: `5e-3`); see [`AbstractSheetLaw`](@ref). `k_d` and `Re_c` are
 not used. Its elasticity is `d ln q/d ln h = 5/4`, so `phi_1 = 5/12` and `phi_2 = 1/4` (Appendix D1):
 a channelizing perturbation grows on a pressurized sheet above `q_Lambda = 4 rho_i L_w u_b h_r/(l_r Psi)`,
-eight times Hewitt's laminar critical discharge, and at `Lambda_0 = (5/4) q Psi/(rho_i L_w h_w)` in
+eight times Hewitt's laminar critical discharge, and at `Lambda_0 = (5/4) q Psi/(rho_i L_w h_r)` in
 the uplift regime.
 """
 struct TurbulentSheetLaw{T <: Real} <: AbstractSheetLaw
@@ -369,8 +369,8 @@ $(TYPEDSIGNATURES)
 Local growth rate `Lambda_0` [1/s] of channelizing perturbations of a sheet carrying the flux `q`
 (Eq. 14a, Appendix D1). The sheet height is that of the flux alone, `h(q)` of Eq. (11a). Below the
 saturation flux (pressurized sheet, `h < h_r`) `Lambda_0 rho_i L_w h = phi_2 q Psi - rho_i L_w u_b h_r / l_r`;
-at or above it (uplift) the sliding and creep terms vanish and `Lambda_0 = 3 phi_1 q Psi / (rho_i L_w h_w)`
-with `h_w = h(q)` the thickness of the uplifted layer. `phi_1`, `phi_2` are those of the sheet law
+at or above it (uplift) the sliding and creep terms vanish and `Lambda_0 = 3 phi_1 q Psi / (rho_i L_w h_r)`
+(Eq. 12a of the Part 1 manuscript: the cavities are as high as the obstacles, App. C2). `phi_1`, `phi_2` are those of the sheet law
 (`growth_factors`). Clipped at 0 (no growth). The branch is chosen on `q >= q_h,sat` (the uplift
 condition) rather than on the recomputed `h(q) >= h_r`, which round-off can put on either side at
 `q = q_h,sat = q_on`.
@@ -383,6 +383,6 @@ function channel_growth_rate(p::AguamentiParams, q, Psi, u_b)
     if q < saturation_flux(p, p.sheet_law, p.h_r, Psi)
         return max(zero(q), (phi2 * q * Psi - rho_L * u_b * p.h_r / p.l_r) / (rho_L * min(h, p.h_r)))
     else
-        return 3 * phi1 * q * Psi / (rho_L * h)
+        return 3 * phi1 * q * Psi / (rho_L * p.h_r)
     end
 end

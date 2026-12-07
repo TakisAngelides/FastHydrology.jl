@@ -1156,9 +1156,9 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         q = 1.1q_L; h = F.sheet_height_for_flux(pt, q, 100.0)
         @test channel_growth_rate(pt, q, 100.0, u_slow) ≈
               (q * 100.0 / 4 - pt.rho_i * pt.L_w * u_slow * pt.h_r / pt.l_r) / (pt.rho_i * pt.L_w * h) rtol = 1e-12
-        # uplift: Lambda_0 = (5/4) q Psi/(rho_i L_w h_w)
-        q = 2 * sheet_saturation_flux(pt, 100.0); h = F.sheet_height_for_flux(pt, q, 100.0)
-        @test channel_growth_rate(pt, q, 100.0, u_b) ≈ 1.25 * q * 100.0 / (pt.rho_i * pt.L_w * h) rtol = 1e-12
+        # uplift: Lambda_0 = (5/4) q Psi/(rho_i L_w h_r), cavities as high as the obstacles (Part 1 Eq. 12a)
+        q = 2 * sheet_saturation_flux(pt, 100.0)
+        @test channel_growth_rate(pt, q, 100.0, u_b) ≈ 1.25 * q * 100.0 / (pt.rho_i * pt.L_w * pt.h_r) rtol = 1e-12
         # at the onset (q_on = q_h,sat here) the sheet is saturated, h = h_r: Lambda_0 is finite and positive,
         # (5/4) q_on Psi/(rho_i L_w h_r), so channels grow at a finite rate (no 1/0 at q = q_sat)
         for Psi in (10.0, 100.0, 1000.0)
