@@ -1142,14 +1142,15 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test phi2 ≈ 3phi1 - 1 rtol = 1e-14
         end
         @test F.growth_factors(pt, law, 1.0) == (5 / 12, 1 / 4)
-        # critical flux: phi_2 q Psi = rho_i L_w u_b h_r/l_r with phi_2 = 1/4, eight times Hewitt's laminar value
+        # critical flux: Hewitt's laminar value whatever the sheet law (Part 1 text, Gregov's aguamenti.py)
         c = pt.rho_i * pt.L_w * u_b * pt.h_r / (pt.l_r * 100.0)
-        @test critical_flux(pt, 100.0, u_b) ≈ 4c rtol = 1e-14
-        @test critical_flux(pt, 100.0, u_b) ≈ 8 * critical_flux(p_lam, 100.0, u_b) rtol = 1e-8
-        @test onset_flux(pt, 100.0, u_b) == min(sheet_saturation_flux(pt, 100.0), 4c)
-        # a pressurized sheet channelizes above q_Lambda (slow sliding, so that q_Lambda < q_h,sat)
+        @test critical_flux(pt, 100.0, u_b) ≈ c / 2 rtol = 1e-14
+        @test critical_flux(pt, 100.0, u_b) ≈ critical_flux(p_lam, 100.0, u_b) rtol = 1e-14
+        @test onset_flux(pt, 100.0, u_b) == min(sheet_saturation_flux(pt, 100.0), c / 2)
+        # a pressurized turbulent sheet has Lambda_0 > 0 above phi_2 q Psi = rho_i L_w u_b h_r/l_r, i.e. q = 4c
+        # (slow sliding, so that this lies below q_h,sat)
         u_slow = 1e-3 * u_b
-        q_L = critical_flux(pt, 100.0, u_slow)
+        q_L = 4 * pt.rho_i * pt.L_w * u_slow * pt.h_r / (pt.l_r * 100.0)
         @test q_L < sheet_saturation_flux(pt, 100.0)
         @test channel_growth_rate(pt, 0.9q_L, 100.0, u_slow) == 0
         @test channel_growth_rate(pt, 1.1q_L, 100.0, u_slow) > 0

@@ -332,27 +332,12 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Flux `q_Lambda` at which the sheet's channelization growth rate (Eq. 14a) changes sign in the
-pressurized regime: the positive root of `phi_2(q) q Psi = rho_i L_w u_b h_r / l_r` (Appendix D1). With
-the laminar-turbulent law `phi_2 = (2 + omega q)/(1 + 2 omega q)`, which in the laminar limit gives
-Hewitt's (2011) critical discharge `rho_i L_w u_b h_r / (2 l_r Psi)` quoted below Eq. (14b); with the
-turbulent law `phi_2 = 1/4` and `q_Lambda = 4 rho_i L_w u_b h_r / (l_r Psi)`.
+Flux `q_Lambda = rho_i L_w u_b h_r / (2 l_r Psi)` above which a pressurized sheet is unstable: Hewitt's
+(2011) critical flux in the laminar limit, as defined below Eq. (12) of Part 1 and in the reference
+implementation (`q_Lambda` in Thomas Gregov's `aguamenti.py`), whatever the sheet law. Enters the onset
+flux `q_on = min(q_h,sat, q_Lambda)` (Eq. 13), where it matters only for very slow sliding.
 """
-function critical_flux(p::AguamentiParams, Psi, u_b)
-    c = p.rho_i * p.L_w * u_b * p.h_r / (p.l_r * Psi)
-    c > 0 || return zero(c)
-    return critical_flux(p, p.sheet_law, c)
-end
-
-function critical_flux(p::AguamentiParams, ::LaminarTurbulentSheetLaw, c)
-    w = reynolds_factor(p)
-    # (2 + w q) q = c (1 + 2 w q)  <=>  w q^2 + (2 - 2 w c) q - c = 0; stable form of the positive root
-    b = 2 - 2 * w * c
-    disc = sqrt(b * b + 4 * w * c)
-    return b >= 0 ? 2c / (b + disc) : (disc - b) / (2w)
-end
-
-critical_flux(p::AguamentiParams, law::TurbulentSheetLaw, c) = c / growth_factors(p, law, c)[2]
+critical_flux(p::AguamentiParams, Psi, u_b) = p.rho_i * p.L_w * u_b * p.h_r / (2 * p.l_r * Psi)
 
 
 """
