@@ -407,7 +407,7 @@ or `HydraulicRouting()`, see [`AbstractRoutingPotential`](@ref)),
 (the stress-gradient smoothing of K24, off by default), `dissipation_melt = true`, and
 `routing_options = (;)`, further routing keywords of [`KazmierczakHydroModel`](@ref): `fill_algorithm`,
 `fill_iters`, `q_conversion`, `gradient_discretization`, `potential_weight`, `friction_discretization`,
-`dissipation_discretization`, `q_min`, `q_max`, `max_psi_out_calls` (any other key is an error: the
+`dissipation_discretization`, `q_min`, `q_max` (any other key is an error: the
 K24 closure and loop settings are not used). The routing engine always uses `TapedPsiOut()`, and the
 dissipation melt is the cell-centred `q Psi` of Eq. (7b) (`CellCentredDissipation()`) unless
 `routing_options` says otherwise.
@@ -447,7 +447,7 @@ const AGUAMENTI_DEFAULT_L_W = 3.35e5
 # KazmierczakHydroModel keywords that change the routing, potential or source discretization, the only
 # ones the Aguamenti solve reads (its effective-pressure closure and Picard loops are not used).
 const AGUAMENTI_ROUTING_OPTIONS = (:fill_algorithm, :fill_iters, :q_conversion, :gradient_discretization, :potential_weight,
-                                   :friction_discretization, :dissipation_discretization, :q_min, :q_max, :max_psi_out_calls)
+                                   :friction_discretization, :dissipation_discretization, :q_min, :q_max)
 
 function AguamentiHydroModel(
     grid::AbstractHydroGrid,

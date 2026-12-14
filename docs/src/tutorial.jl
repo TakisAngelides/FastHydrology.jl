@@ -113,7 +113,6 @@ Defaults shown, all are set in the call below.
   * `TapedPsiOut()`  fastest
   * `RecursivePsiOut()`, `IterativePsiOut()`
   * `TopologicalPsiOut(allow_cycles = false)`  exact only on cycle-free routing
-* `max_psi_out_calls = 100_000`  safety cap on the recursive/iterative sweep
 * `coupling_length_kamb86 = nothing`  stress-coupling smoothing length in ice thicknesses, `>= 0`:
   * `0.0`  off (right when the length is below one grid cell)
   * `4-10`  ice sheet, `1-3` valley glacier, `~12` surging glacier
@@ -164,7 +163,6 @@ model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
     gradient_discretization = FaceGradient(),
     q_conversion = QFromFaceAverage(),
     psi_out_algorithm = TapedPsiOut(),
-    max_psi_out_calls = 100_000,
     coupling_length_kamb86 = 10.0,                                 # not default (nothing -> 10.0 with a warning)
     ## conduit and effective-pressure physics
     drainage_mode = BothDrainage(),

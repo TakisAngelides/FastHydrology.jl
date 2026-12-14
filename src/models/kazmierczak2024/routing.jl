@@ -422,7 +422,7 @@ Generic counterpart of `record_routing_tape_kernel!` for schemes expressed as ou
 neighbour order, over the first `ndirs` directions of `ROUTE_OFFSETS`. Cell `c` receives
 `psi_out[n] * W[opposite(d), n]` from its neighbour `n` in direction `d`.
 """
-function record_routing_tape_weights_kernel!(tape::RoutingTape{T}, mask, W, ndirs, Nx, Ny, max_calls) where {T}
+function record_routing_tape_weights_kernel!(tape::RoutingTape{T}, mask, W, ndirs, Nx, Ny) where {T}
 
     for v in (tape.dst_i, tape.dst_j, tape.src_i, tape.src_j)
         empty!(v)
@@ -432,8 +432,6 @@ function record_routing_tape_weights_kernel!(tape::RoutingTape{T}, mask, W, ndir
     visited = tape.seen   # reused across recordings rather than allocated each time
     fill!(visited, false)
     stack = NTuple{3, Int32}[]
-    call_count = 0
-    hit_cap = false
     done = Int32(ndirs + 1)
 
     @inbounds for j in 1:Ny, i in 1:Nx
@@ -449,14 +447,7 @@ function record_routing_tape_weights_kernel!(tape::RoutingTape{T}, mask, W, ndir
             if sk == 0
 
                 visited[si, sj] = true
-                call_count += 1
-                if call_count > max_calls
-                    hit_cap = true
-                    push_tape_op!(tape, si, sj, Int32(0), Int32(0), zero(T))
-                    pop!(stack)
-                else
-                    stack[end] = (si, sj, Int32(1))
-                end
+                stack[end] = (si, sj, Int32(1))
 
             elseif sk < done
 
@@ -483,7 +474,7 @@ function record_routing_tape_weights_kernel!(tape::RoutingTape{T}, mask, W, ndir
         end
     end
 
-    return hit_cap
+    return nothing
 
 end
 

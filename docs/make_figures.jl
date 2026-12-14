@@ -108,11 +108,10 @@ drop_tau_b(t) = (t[1:11]..., t[13])    # load_yelmox returns tau_b before kappa
 function run_case(key, title, (Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, kappa); transpose_data, ice_sheet = false, tau_b = nothing, q_pct = 0.99, extra_kamb = nothing)
     grid  = ArrayHydroGrid(Nx, Ny, xlims, ylims)
     grounded = mask .== GROUNDED
-    # the default 100_000 of max_psi_out_calls is below the cell count of the finest grids
     sliding_law = tau_b === nothing ? NoFrictionSlidingLaw() : PrescribedFieldSlidingLaw(grid, tau_b)
     build(; kw...) = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
                                            coupling_length_kamb86 = 0.0, dissipation_verbose = false,
-                                           sliding_law, max_psi_out_calls = 1_000_000, kw...)
+                                           sliding_law, kw...)
 
     state = HydroState(grid, mask, h, b)
     model = build()

@@ -48,7 +48,6 @@ struct KazmierczakParams{T <: AbstractFloat, D <: AbstractDissipationMelt, L <: 
     gradient_discretization ::GD                              # CentredGradient() or FaceGradient() (default follows routing_scheme): stencil of the gradient magnitudes -- see AbstractGradientDiscretization
     potential_weight ::PW                       # GroundedIce() (default) or GroundedMask(): which cells have a meaningful potential (model.phi_weight) for the smoothing, the true gradient and the face dissipation -- see AbstractPotentialWeight
     friction_discretization ::FD                              # CellCentredFriction() (default) or StaggeredFriction(ux, uy) -- see AbstractFrictionDiscretization
-    max_psi_out_calls ::Int  # Safety cap on the number of accumulate_psi_out! calls in one update_psi_out! sweep, mirroring KORI-ULB's funcnt <= 5e4 cap in DpareaWarGds.m
     psi_out_algorithm ::P  # RecursivePsiOut() or IterativePsiOut(): which flow-routing implementation resolve_q! uses to compute psi_out each sweep
     max_dissipation_iters ::Int  # Safety cap on the number of Picard iterations for the dissipation melt term in update_q!
     dissipation_rtol       ::T    # Relative tolerance on q for the dissipation melt term's Picard iteration to be considered converged
@@ -326,7 +325,6 @@ function KazmierczakHydroModel(
     gradient_discretization = nothing,            # CentredGradient()/FaceGradient(); nothing = FaceGradient for Warner, CentredGradient otherwise -- see AbstractGradientDiscretization
     potential_weight = GroundedIce(),             # GroundedIce()/GroundedMask(): cells with a meaningful potential, kept in the smoothing, true gradient and face dissipation -- GROUNDED and OTHER_BASIN cells with grounded ice, or GROUNDED only; see AbstractPotentialWeight
     friction_discretization = CellCentredFriction(),       # CellCentredFriction()/StaggeredFriction(ux_acx, uy_acy; quadrature): frictional heat from C-grid velocities -- see AbstractFrictionDiscretization
-    max_psi_out_calls = 100_000,                   # Safety cap on the number of accumulate_psi_out! calls in one update_psi_out! sweep, mirroring KORI-ULB's funcnt <= 5e4 cap
     psi_out_algorithm = TapedPsiOut(),            # TapedPsiOut()/RecursivePsiOut()/IterativePsiOut()/TopologicalPsiOut(): which flow-routing implementation resolve_q! uses to compute psi_out
     max_dissipation_iters = 20,                   # Safety cap on the number of Picard iterations for the dissipation melt term in update_q!
     dissipation_rtol       = nothing,              # Relative tolerance on q for the dissipation melt term's Picard iteration to be considered converged; nothing = max(1e-12, 100 eps(T))
@@ -411,7 +409,6 @@ function KazmierczakHydroModel(
     if (q_conversion isa QFromFaceAverage || dissipation_discretization isa FaceDissipation) && n_directions(routing_scheme) != 4
         throw(ArgumentError("QFromFaceAverage/FaceDissipation need a 4-neighbour routing scheme (GDSWarner or Warner); $(routing_scheme) sends water diagonally, which does not cross cell faces"))
     end
-    max_psi_out_calls = Int(max_psi_out_calls)
     max_dissipation_iters = Int(max_dissipation_iters)
     dissipation_rtol       = T(dissipation_rtol === nothing ? max(1e-12, 100 * eps(T)) : dissipation_rtol)
     dissipation_melt_trait = dissipation_melt ? DissipationMeltOn() : DissipationMeltOff()
@@ -483,7 +480,7 @@ function KazmierczakHydroModel(
 
     params = KazmierczakParams(
         rho_w, rho_sw, rho_i, g, L_w, n, h_b, alpha, beta, f, F_till, Q_c, drainage_mode, H_0, l_c, K, eta_w, W_min, W_max, water_thickness_algorithm, longcoupwater, N_min, q_min, q_max, fill_iters, fill_algorithm, routing_scheme, q_conversion, dissipation_discretization, gradient_discretization, potential_weight, friction_discretization,
-        max_psi_out_calls, psi_out_algorithm, max_dissipation_iters, dissipation_rtol, dissipation_melt_trait, dissipation_verbose,
+        psi_out_algorithm, max_dissipation_iters, dissipation_rtol, dissipation_melt_trait, dissipation_verbose,
         sensible_heat_trait, T(ct), T(cw),
         sliding_law, max_qN_iters, qN_rtol, qN_verbose
 )

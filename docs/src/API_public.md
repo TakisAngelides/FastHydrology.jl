@@ -264,12 +264,11 @@ al. 2009's flow-routing algorithm -- has three implementations selected via `mod
 [`KazmierczakHydroModel`](@ref)), which [`route_psi_out!`](@ref) dispatches on each sweep.
 [`RecursivePsiOut`](@ref) ([`accumulate_psi_out!`](@ref)/[`update_psi_out!`](@ref), the default) and
 [`IterativePsiOut`](@ref) ([`update_psi_out_iterative!`](@ref), a stack-based rewrite) produce
-identical results, verified to match bit-for-bit (including `max_psi_out_calls` cutoff behaviour) on
+identical results, verified to match bit-for-bit on
 synthetic grids and on real Thwaites and pan-Antarctica datasets -- `RecursivePsiOut` is
 substantially faster (~30-40x, benchmarked on Thwaites 2km and pan-Antarctica 8km) but recurses as
 deep as the domain's longest flow-routing chain, which on real (non-toy) grids can exceed the
-calling process's stack size and crash with a `StackOverflowError` -- independent of, and
-potentially before, `max_psi_out_calls` ever binds; `IterativePsiOut` has no such requirement (its
+calling process's stack size and crash with a `StackOverflowError`; `IterativePsiOut` has no such requirement (its
 "stack" is a heap-allocated `Vector`) at the cost of that slowdown, so prefer it for
 large/convoluted domains or when running under a constrained or unknown stack limit (CI, HPC job
 schedulers, etc.). [`TopologicalPsiOut`](@ref) is a different algorithm, not just a different

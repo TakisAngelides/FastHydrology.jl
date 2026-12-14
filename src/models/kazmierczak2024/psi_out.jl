@@ -15,16 +15,14 @@ multiple dispatch at compile time via `route_psi_out!` below, the same pattern a
 `AbstractDissipationMelt` (melt_sources.jl).
 
 `RecursivePsiOut` (`update_psi_out!`/`accumulate_psi_out!`) and `IterativePsiOut`
-(`update_psi_out_iterative!`) compute exactly the same field -- verified to match bit-for-bit,
-`max_psi_out_calls` cutoff included, on synthetic grids and on real Thwaites/pan-Antarctica datasets
+(`update_psi_out_iterative!`) compute exactly the same field -- verified to match bit-for-bit
+on synthetic grids and on real Thwaites/pan-Antarctica datasets
 -- so switching between them changes performance and robustness, not results:
 - `RecursivePsiOut` (the default, preserving prior behaviour) is substantially faster (~30-40x
   faster per sweep, benchmarked on Thwaites 2km and pan-Antarctica 8km) since Julia's native call
   stack has far less overhead than an explicit heap-allocated stack. But it recurses as deep as the
   longest flow-routing chain in the domain, which for real ice-sheet grids can exceed the
-  calling process's `ulimit -s` and crash with a `StackOverflowError` -- independent of, and
-  potentially before, `max_psi_out_calls` ever binds (that cap limits total cells visited per sweep,
-  not recursion depth along any one chain).
+  calling process's `ulimit -s` and crash with a `StackOverflowError`.
 - `IterativePsiOut` has no such requirement (its "stack" is a plain `Vector`, bounded only by heap
   memory), at the cost of that ~30-40x slowdown. Both `RecursivePsiOut` and `IterativePsiOut` are, at
   bottom, the same graph traversal (a DFS with an explicit or implicit stack, revisiting cells to fold
@@ -37,7 +35,7 @@ the same one: since `psi_out[i,j]` only ever depends on hydraulically-upstream n
 via Kahn's algorithm (a BFS ordered by in-degree: a cell becomes ready once every upstream neighbour
 that flows into it has already been finalized, at which point its own contribution is added to
 whichever neighbours *it* flows into and their remaining in-degree is decremented, in turn making
-more cells ready) -- no recursion, no explicit revisit stack, and no need for `max_psi_out_calls`.
+more cells ready) -- no recursion and no explicit revisit stack.
 
 The load-bearing word above is "if". `w` is evaluated from `minus_grad_phi0_sx/sy` -- the *smoothed*
 gradient (from `update_smoothed_potential_gradients!`'s stress-gradient-coupling convolution) when
@@ -127,7 +125,7 @@ whole `update_q!` call, while the dissipation-melt and `(q, N)` Picard loops re-
 with a new `mdot_total` every sweep. So the traversal is recorded once per `update_q!` call as a flat
 list of `psi_out[c] += psi_out[n] * w` / `psi_out[c] = max(0, psi_out[c])` operations, in exactly the
 order the recursion executes them (including its partial reads of cells still on the stack when the
-flow graph has a cycle, and its `max_psi_out_calls` cutoff), and each sweep just replays that list.
+flow graph has a cycle), and each sweep just replays that list.
 The result matches `RecursivePsiOut` bit-for-bit. Recording uses an explicit stack, so there is no
 recursion-depth limit either.
 
@@ -247,16 +245,12 @@ Neighbours without grounded ice are skipped rather than recorded as `+= 0 * w`, 
 """
 function record_routing_tape!(tape::RoutingTape, model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState)
     T = eltype(model.abs_grad_phi0_s)
-    max_calls = model.max_psi_out_calls
-    hit_cap = if model.routing_scheme isa GDSWarner
+    if model.routing_scheme isa GDSWarner
         record_routing_tape_kernel!(tape, state.mask, model.minus_grad_phi0_sx, model.minus_grad_phi0_sy,
-                                    grid.Nx, grid.Ny, grid.dx, grid.dy, eps(T), max_calls)
+                                    grid.Nx, grid.Ny, grid.dx, grid.dy, eps(T))
     else
-        record_routing_tape_weights_kernel!(tape, state.mask, tape.w8, n_directions(model.routing_scheme), grid.Nx, grid.Ny, max_calls)
+        record_routing_tape_weights_kernel!(tape, state.mask, tape.w8, n_directions(model.routing_scheme), grid.Nx, grid.Ny)
     end
-    # Warned from here rather than inside the kernel: the logging macro's try/catch in the hot loop
-    # stops the compiler from keeping the loop's locals in registers (~6x slower traversal).
-    hit_cap && @warn "TapedPsiOut hit max_psi_out_calls = $max_calls cells in one sweep -- cutting the flow-routing traversal off early, matching accumulate_psi_out!'s own cutoff. Pass a larger `max_psi_out_calls` to KazmierczakHydroModel if this grid genuinely has more grounded cells than the default allows." maxlog=1
     tape.valid = true
     return nothing
 end
@@ -266,7 +260,7 @@ end
     return nothing
 end
 
-function record_routing_tape_kernel!(tape::RoutingTape{T}, mask, sx, sy, Nx, Ny, dx, dy, epsT, max_calls) where {T}
+function record_routing_tape_kernel!(tape::RoutingTape{T}, mask, sx, sy, Nx, Ny, dx, dy, epsT) where {T}
 
     for v in (tape.dst_i, tape.dst_j, tape.src_i, tape.src_j)
         empty!(v)
@@ -276,8 +270,6 @@ function record_routing_tape_kernel!(tape::RoutingTape{T}, mask, sx, sy, Nx, Ny,
     visited = tape.seen   # reused across recordings rather than allocated each time
     fill!(visited, false)
     stack = NTuple{3, Int32}[]
-    call_count = 0
-    hit_cap = false
 
     @inbounds for j in 1:Ny, i in 1:Nx
 
@@ -292,14 +284,7 @@ function record_routing_tape_kernel!(tape::RoutingTape{T}, mask, sx, sy, Nx, Ny,
             if sk == 0
 
                 visited[si, sj] = true
-                call_count += 1
-                if call_count > max_calls
-                    hit_cap = true
-                    push_tape_op!(tape, si, sj, Int32(0), Int32(0), zero(T))
-                    pop!(stack)
-                else
-                    stack[end] = (si, sj, Int32(1))
-                end
+                stack[end] = (si, sj, Int32(1))
 
             elseif sk <= 4
 
@@ -328,7 +313,7 @@ function record_routing_tape_kernel!(tape::RoutingTape{T}, mask, sx, sy, Nx, Ny,
         end
     end
 
-    return hit_cap
+    return nothing
 
 end
 
@@ -401,17 +386,11 @@ $(TYPEDSIGNATURES)
 
 Helper function to the recursive function to calculate the psi_out for every grid cell that has grounded ice.
 
-`call_count` is a per-sweep counter, shared by reference across the whole recursion tree started by
-`update_psi_out!`, that caps the total number of cells this recursion is allowed to visit at
-`model.max_psi_out_calls` -- mirroring KORI-ULB's own `funcnt <= 5e4` safety cap in
-`DpareaWarGds.m` (https://github.com/FrankPat/Kori-ULB/blob/main/subroutines/DpareaWarGds.m).
-Without it, a large or unusually convoluted flow-routing domain could recurse deep enough to hit
-Julia's call stack limit and crash with a `StackOverflowError` instead of failing predictably. Once
-the cap is hit, the current cell is treated as a terminal source (its own mdot_total contribution
-only, no further upstream accumulation) so the sweep still terminates with a (locally truncated but
-finite) result rather than crashing.
+Every grounded cell is visited once per sweep (the `visited` flag), so the sweep always ends. The
+recursion goes as deep as the longest flow-routing chain, which on large grids can exceed the call
+stack; `TapedPsiOut` and `IterativePsiOut` use an explicit stack instead.
 """
-function accumulate_psi_out!(model::AbstractKazmierczakHydroModel, i, j, grid::AbstractHydroGrid, state::HydroState, call_count::Base.RefValue{Int})
+function accumulate_psi_out!(model::AbstractKazmierczakHydroModel, i, j, grid::AbstractHydroGrid, state::HydroState)
 
     # If the neighbour does not have grounded ice then return 0
     if state.mask[i, j] != GROUNDED
@@ -439,15 +418,6 @@ function accumulate_psi_out!(model::AbstractKazmierczakHydroModel, i, j, grid::A
 
     model.psi_out[i, j] = model.mdot_total[i, j] * dx * dy / model.rho_w
 
-    call_count[] += 1
-    if call_count[] > model.max_psi_out_calls
-        @warn "accumulate_psi_out! hit max_psi_out_calls = $(model.max_psi_out_calls) cells in one update_psi_out! sweep -- cutting the flow-routing recursion off early at cell ($i, $j) instead of risking a StackOverflowError. Pass a larger `max_psi_out_calls` to KazmierczakHydroModel if this grid genuinely has more grounded cells than the default allows." maxlog=1
-        # Same net-refreezing clamp as the normal exit below: without it, a cell cut off here with a
-        # negative local mdot_total would hand a negative flux to its downstream neighbour.
-        model.psi_out[i, j] = max(zero(eltype(model.psi_out)), model.psi_out[i, j])
-        return model.psi_out[i, j]
-    end
-
     @inbounds for (di, dj) in ((-1, 0), (1, 0), (0, -1), (0, 1))
 
         ni, nj = i + di, j + dj
@@ -459,7 +429,7 @@ function accumulate_psi_out!(model::AbstractKazmierczakHydroModel, i, j, grid::A
         w = gds_share(model.minus_grad_phi0_sx, model.minus_grad_phi0_sy, state.mask, ni, nj, -di, -dj, grid.Nx, grid.Ny, dx, dy, eps(T))
 
         if w > 0
-            model.psi_out[i, j] += accumulate_psi_out!(model, ni, nj, grid, state, call_count) * w
+            model.psi_out[i, j] += accumulate_psi_out!(model, ni, nj, grid, state) * w
         end
     end
 
@@ -486,12 +456,9 @@ function update_psi_out!(model::AbstractKazmierczakHydroModel, grid::AbstractHyd
     # Refresh visited cells field (the tape's Bool scratch, shared with the tape recorders)
     fill!(model.routing_tape.seen, false)
 
-    # Shared by reference across the whole sweep -- see accumulate_psi_out!'s docstring.
-    call_count = Ref(0)
-
     @inbounds for j in 1:Ny, i in 1:Nx
         if state.mask[i, j] == GROUNDED
-            accumulate_psi_out!(model, i, j, grid, state, call_count)
+            accumulate_psi_out!(model, i, j, grid, state)
         else
             model.psi_out[i, j] = zero(eltype(model.psi_out))   # never read by the routing; cleared so it cannot go stale when the mask changes
         end
@@ -509,7 +476,7 @@ Iterative counterpart to [`update_psi_out!`](@ref)/[`accumulate_psi_out!`](@ref)
 same psi_out field with an explicit stack standing in for the Julia call stack, instead of true
 recursion. It exists purely to sidestep the recursive version's call-stack usage (and per-frame
 dispatch/allocation overhead) on large domains, not to change the algorithm -- so it must reproduce
-the recursive version's output cell-for-cell, `max_psi_out_calls` cutoff included.
+the recursive version's output cell-for-cell.
 
 Each stack entry is `(i, j, k)`: `k == 0` means cell `(i, j)` has not been visited yet (do the
 first-visit work below); `1 <= k <= 4` means its first `k - 1` neighbours (in the same `dirs` order
@@ -532,9 +499,6 @@ function update_psi_out_iterative!(model::AbstractKazmierczakHydroModel, grid::A
     # Refresh visited cells field (the tape's Bool scratch, shared with the tape recorders)
     fill!(model.routing_tape.seen, false)
 
-    # Local counter, playing the same role as the `Ref`-shared `call_count` in the recursive
-    # version -- shared across the whole sweep since it lives outside the `stack` loop below.
-    call_count = 0
 
     dirs = ((-1, 0), (1, 0), (0, -1), (0, 1))
     stack = Tuple{Int, Int, Int}[]
@@ -559,17 +523,7 @@ function update_psi_out_iterative!(model::AbstractKazmierczakHydroModel, grid::A
                 visited[si, sj] = true
                 model.psi_out[si, sj] = model.mdot_total[si, sj] * dx * dy / model.rho_w
 
-                call_count += 1
-                if call_count > model.max_psi_out_calls
-                    @warn "update_psi_out_iterative! hit max_psi_out_calls = $(model.max_psi_out_calls) cells in one sweep -- cutting the flow-routing traversal off early at cell ($si, $sj), matching accumulate_psi_out!'s own cutoff. Pass a larger `max_psi_out_calls` to KazmierczakHydroModel if this grid genuinely has more grounded cells than the default allows." maxlog=1
-                    # Clamp before popping, matching accumulate_psi_out!'s own cap-trip branch: a cell
-                    # cut off here with a negative local mdot_total (net refreezing) must not hand a
-                    # negative flux to its downstream neighbour.
-                    model.psi_out[si, sj] = max(zero(eltype(model.psi_out)), model.psi_out[si, sj])
-                    pop!(stack)
-                else
-                    stack[end] = (si, sj, 1)
-                end
+                stack[end] = (si, sj, 1)
 
             elseif sk <= 4
 
@@ -647,13 +601,8 @@ throws an error rather than proceeding with a wrong field -- confirmed on the re
 dataset that a cycle-affected run's `q` can correlate at ~0 against `RecursivePsiOut`'s, i.e. this is
 not a rare-edge-case-safe thing to silently degrade through. With `allow_cycles = true`, it instead
 warns (once per sweep) and leaves cells inside a cycle with whatever partial upstream contributions
-they received from outside it before it stalled (their own `mdot_total` source never added) -- the
-same "locally truncated but finite" philosophy as `max_psi_out_calls`'s cutoff for the other two
-algorithms.
-
-Unlike `update_psi_out!`/`update_psi_out_iterative!`, this never needs `model.max_psi_out_calls`:
-every grounded cell is enqueued at most once by construction, so there is no unbounded
-recursion/traversal to cap in the first place.
+they received from outside it before it stalled (their own `mdot_total` source never added) -- a
+locally truncated but finite result.
 """
 function update_psi_out_topological!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, allow_cycles::Bool)
 

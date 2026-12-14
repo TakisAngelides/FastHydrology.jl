@@ -450,27 +450,22 @@
         kappa   = zeros(12, 12)
         abs_v_b = fill(100.0 / (60^2 * 24 * 365.25), 12, 12)
         A_visc  = fill(1e-24, 12, 12)
-        # A mix of melt (positive) and net-refreezing (negative) source cells, not a uniform
-        # positive mdot: a uniform positive mdot never exercises the max_psi_out_calls cap-trip
-        # branch's handling of a negative local mdot_total (net refreezing), which must clamp
-        # psi_out to >= 0 there exactly like the normal exit does.
+        # A mix of melt (positive) and net-refreezing (negative) source cells, so the psi_out >= 0
+        # clamp on net-refreezing cells is exercised.
         mdot    = [isodd(i + j) ? -1e-6 : 1e-6 for i in 1:12, j in 1:12]
         G, q_T = mdot .* FastHydrology.KAZMIERCZAK_DEFAULT_L_W, zero(mdot)  # same melt, supplied as geothermal heat
 
-        for max_psi_out_calls in (50_000, 5) # 5 forces the safety cap to bind mid-sweep
-            model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T; max_psi_out_calls, routing_scheme = GDSWarner())
-            run!(SteadyStateSimulation(model, grid, state))
+        model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T; routing_scheme = GDSWarner())
+        run!(SteadyStateSimulation(model, grid, state))
 
-            psi_out_recursive = copy(model.psi_out)
+        psi_out_recursive = copy(model.psi_out)
 
-            update_psi_out_iterative!(model, grid, state)
-            psi_out_iterative = model.psi_out
+        update_psi_out_iterative!(model, grid, state)
+        psi_out_iterative = model.psi_out
 
-            @test psi_out_iterative[mask .== GROUNDED] == psi_out_recursive[mask .== GROUNDED]
-            # Net-refreezing cells cut off by the cap must not leave negative flux behind.
-            @test all(>=(0.0), psi_out_recursive[mask .== GROUNDED])
-            @test all(>=(0.0), psi_out_iterative[mask .== GROUNDED])
-        end
+        @test psi_out_iterative[mask .== GROUNDED] == psi_out_recursive[mask .== GROUNDED]
+        @test all(>=(0.0), psi_out_recursive[mask .== GROUNDED])
+        @test all(>=(0.0), psi_out_iterative[mask .== GROUNDED])
     end
 
     @testset "KazmierczakHydroModel psi_out_algorithm keyword dispatches recursive vs iterative" begin

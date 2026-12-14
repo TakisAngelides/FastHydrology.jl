@@ -1,7 +1,6 @@
 # Greenland
 
 K24 and HAB on the Greenland Ice Sheet, from Yelmo(x) restart files at 16, 8 and 4 km. Same code as [Antarctica](@ref), only `path` changes. Default settings, `coupling_length_kamb86 = 0`, `bed_rheology = :mixed_smooth`. `q_T = 0` (Yelmo's `Q_ice_b` cancels the basal melt, so it is not used) and the friction heat comes from Yelmo's `tau_b`.
-`max_psi_out_calls` is only raised because the 8 km (Antarctica) and 4 km (Greenland) runs have more grounded cells than its default of 100 000.
 
 ```julia
 using FastHydrology
@@ -17,8 +16,7 @@ state = HydroState(grid, mask, h, b)
 # K24, default settings, no stress coupling, no q_T, friction heat from tau_b
 model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, zero(q_T);
                               sliding_law = PrescribedFieldSlidingLaw(grid, tau_b),
-                              coupling_length_kamb86 = 0.0,
-                              max_psi_out_calls = 1_000_000)   # only needed above 100 000 grounded cells
+                              coupling_length_kamb86 = 0.0)
 run!(SteadyStateSimulation(model, grid, state))
 
 # HAB
