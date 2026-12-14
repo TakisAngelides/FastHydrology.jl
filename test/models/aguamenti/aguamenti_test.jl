@@ -1346,16 +1346,17 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         run(st; kw...) = (m = aguamenti_model(grid; kappa = 0.0, max_iters = 50, kw...); update_steady_state!(m, grid, st); m)
         # outlet below the bed (the bed falls to the snout): the limit is inactive, N = N_inf as without it
         sl = on_land(state.b[end, 1] - 50)
-        m0, m1 = run(sl), run(sl; land_outlet = true)
+        m0, m1 = run(sl; land_outlet = false), run(sl)
         @test all(m1.N_wet[I] == m1.N_inf[I] for I in gr)
         @test all(m1.phi_land[I] ≈ m1.rho_w * m1.g * (state.b[end, 1] - 50) for I in gr if I[1] == grid.Nx - 1)
         @test all(m1.land_w[I] ≈ 1 for I in gr)
         # outlet 500 m above the bed: an overdeepening behind the snout
         so = on_land(500.0)
-        m0, m1 = run(so), run(so; land_outlet = true)
+        m0, m1 = run(so; land_outlet = false), run(so)
+        @test m1.params.land_outlet                                             # the default
         p = m1.params
         dphi(I) = p.rho_i * p.g * so.h[I] + p.rho_w * p.g * (so.b[I] - 500.0)
-        @test all(m0.N_wet[I] == m0.N_inf[I] for I in gr)                       # default: the paper, N_inf
+        @test all(m0.N_wet[I] == m0.N_inf[I] for I in gr)                       # false: manuscript v3, N_inf
         @test all(m1.N_wet[I] <= max(dphi(I), p.N_f) * (1 + 1e-12) for I in gr)
         @test any(m1.N_wet[I] < m1.N_inf[I] - 1e3 for I in gr)
         @test all(m1.phi_land[I] >= p.rho_w * p.g * 500.0 * (1 - 1e-12) for I in gr)
@@ -1368,7 +1369,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test all(mr.phi_land[I] >= mr.rho_w * mr.g * 300.0 * (1 - 1e-12) for I in gr if I[1] < grid.Nx - 1)
         @test all(isapprox(mr.phi_land[I], 0; atol = 1e-6) for I in gr if I[1] == grid.Nx - 1)
         # all to the ocean: the option changes nothing
-        ma, mb = run(state), run(state; land_outlet = true)
+        ma, mb = run(state; land_outlet = false), run(state)
         @test ma.N_wet == mb.N_wet
         @test all(isinf, mb.phi_land[gr])
     end

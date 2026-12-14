@@ -115,7 +115,7 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     # Options
     sheet_law ::SL    # flow law of the sheet and the film (AbstractSheetLaw)
     channels  ::Bool  # false: no channels (chi = 0, no onset, no channelized branch; Table B2, experiment (a))
-    land_outlet ::Bool  # true: the water that leaves on land keeps phi >= the potential of its outlet (outlet_corrected_pressure)
+    land_outlet ::Bool  # true (default): the water that leaves on land keeps phi >= the potential of its outlet (outlet_corrected_pressure)
 end
 
 
