@@ -252,6 +252,8 @@ struct AguamentiWorkspace{A}
     N_inf    ::A  # far-field effective pressure, Eqs. (18-19) [Pa]
     N_wet    ::A  # flux-balance effective pressure with the grounding-line correction, Eq. (20), on the water that drains to the ocean [Pa]
     marine   ::A  # fraction of the cell's routed water that leaves the ice at an OCEAN outlet (marine_fraction!) [-]
+    phi_land ::A  # lowest potential the water that leaves on land may have, set by its outlets and the bed downstream (land_outlet_potential!; land_outlet = true) [Pa]
+    land_w   ::A  # fraction of the cell's routed water that leaves on land (land_outlet_potential!) [-]
     regime   ::A  # regime code (AGUAMENTI_* constants)
     q_on     ::A  # onset flux of channelization, Eq. (15) [m2/s]
     q_sn     ::A  # saddle-node flux [m2/s]
@@ -375,6 +377,13 @@ the distributed fluxes, their saturation, the onset flux and the channel growth 
 stays 0 (`chi0` must be 0), there is no onset or saddle-node flux, and the flux balance never takes the
 channelized branch.
 
+`land_outlet = false`: `true` keeps the water that leaves the ice on land at or above the potential of its
+outlet: `N <= phi0 - phi_land`, where `phi_land` is the potential `rho_w g B` of the `LAND` outlets the
+cell drains to, raised by any bed higher than them on the way (the water must stay at `p_w >= 0` over it),
+averaged over the cell's routed water (see `land_outlet_potential!` and
+`outlet_corrected_pressure`). With `false` (the paper) the land water keeps `N_inf`. The two differ
+only where the bed downstream lies above the bed of the cell, as in an overdeepening behind a land snout.
+
 Numerical: `Psi_min = 1.0` (floor on the gradient seen by the elements [Pa/m], for flat potentials, Table C2),
 `N_lo = 1e-3`, `N_hi = 1e10` (search interval [Pa]), `root_iters = 60` (cap on the evaluations of
 each per-cell Brent search; they converge to ~1e-12 in far fewer), `chi_min = 1e-6`
@@ -475,7 +484,7 @@ function AguamentiHydroModel(
     # Flux balance
     N_f = 40e3,
     # Element options
-    sheet_law::AbstractSheetLaw = LaminarTurbulentSheetLaw(), channels::Bool = true,
+    sheet_law::AbstractSheetLaw = LaminarTurbulentSheetLaw(), channels::Bool = true, land_outlet::Bool = false,
     # Numerical
     Psi_min = 1.0, N_lo = 1e-3, N_hi = 1e10, root_iters = 60, chi_min = 1e-6, chi_developed = 0.99,
     max_iters = 30, rtol = 1e-6, routing_relaxation = 0.5, lagged_friction = true, verbose = false,
@@ -514,7 +523,7 @@ function AguamentiHydroModel(
         T(l_s), T(S_c), T(drho_s), k_can,
         T(e_r), T(N_r), T(C_t), T(e_max), T(e_min), T(B),
         T(N_f), T(Psi_min), T(N_lo), T(N_hi), Int(root_iters), T(chi_min), T(chi_developed),
-        convert_sheet_law(T, sheet_law), channels)
+        convert_sheet_law(T, sheet_law), channels, land_outlet)
 
     # The routing engine: K24's potential, routing and source terms. Its own effective-pressure
     # closure is never called.

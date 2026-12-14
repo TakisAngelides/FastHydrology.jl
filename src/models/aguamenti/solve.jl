@@ -359,7 +359,7 @@ function (tu::TillUptake)(i, j, W)
         u_b, A, D_s = r.abs_v_b[i, j], r.A_visc[i, j], ws.D_s[i, j]
         chi = tu.chi[i, j]
         N_t, h_t, k_t, h, b = ws.N_t[i, j], ws.h_t[i, j], ws.k_t[i, j], state.h[i, j], state.b[i, j]
-        marine = ws.marine[i, j]
+        marine, phi_land = ws.marine[i, j], ws.phi_land[i, j]
         dH = tu.dH_dt === nothing ? z : tu.dH_dt[i, j]
     end
     q_on, q_sn, N_sn = ws.q_on[i, j], ws.q_sn[i, j], ws.N_sn[i, j]      # per solve, update_channel_thresholds!
@@ -371,7 +371,7 @@ function (tu::TillUptake)(i, j, W)
         q = min(max(hypot(ax + bx * out, ay + by * out), q_min), q_max)
         N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on, N_sn)
         N_inf, _ = regime_pressure(p, N_star, p_i)
-        return outlet_corrected_pressure(p, N_inf, h, b, marine)
+        return outlet_corrected_pressure(p, N_inf, h, b, marine, phi_land)
     end
     coeffs = till_relax_coefficients(p, N_t, dt, h_t, k_t, p_i, dH)
     demand(u) = till_relax_to(p, coeffs, N_of(u))[2]
@@ -537,7 +537,7 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
         N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on,
                                                 N_sn = ws.N_sn[i, j])
         N_inf, regime = regime_pressure(p, N_star, p_i)
-        N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j])
+        N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j], ws.phi_land[i, j])
 
         ws.N_star[i, j] = N_star; ws.N_inf[i, j] = N_inf; ws.N_wet[i, j] = N
         ws.regime[i, j] = regime
@@ -718,6 +718,8 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
         tape = r.routing_tape
         tape.valid || record_routing_tape!(tape, r, grid, state)
         marine_fraction!(model.marine, tape, state.mask, n_directions(r.routing_scheme), grid.Nx, grid.Ny)
+        p.land_outlet && land_outlet_potential!(model.phi_land, model.land_w, tape, state.mask, state.b, p.rho_w * p.g,
+                                                n_directions(r.routing_scheme), grid.Nx, grid.Ny)
         uptake = till_uptake(model.till_exchange, model, state, mode, area, grid.dx)
         replay_aguamenti_tape!(uptake, r.psi_out, model.mdot_t, model.dry, model.refreeze, model.freeze_deficit, r.mdot_total,
                                model.release_max, model.cold, state.mask, tape, grid.Nx, grid.Ny, grid.dx, grid.dy, p.rho_w)
@@ -874,6 +876,66 @@ function marine_fraction!(marine, tape::RoutingTape, mask, ndirs, Nx, Ny)
     end
     @. marine = clamp(marine, zero(T), one(T))
     return marine
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+`phi_land[i, j]`: the lowest potential the water of grounded cell `(i, j)` that leaves the ice on land may
+have, and `land_w[i, j]` the fraction of its routed water that does (`phi_land = -Inf` where none does).
+Water drains to an outlet only from a potential at least the outlet's, `rho_w g B_out` at a `LAND` cell
+(atmospheric pressure), and it passes a grounded cell `d` on the way only at `p_w >= 0`, i.e. at a
+potential of at least `rho_w g B_d` and of what `d` itself must reach. So a cell's bound is the mean over
+its land-bound water of `rho_w g B_out` (its own outflow, split among its outlet neighbours as in
+[`marine_fraction!`](@ref)) and of `max(rho_w g B_d, phi_land[d])` (what it passes to grounded `d`).
+The tape is replayed downstream first: a cell's completion marker comes, in reverse, after every transfer
+it makes and before every transfer it receives.
+"""
+function land_outlet_potential!(phi_land, land_w, tape::RoutingTape, mask, b, rho_w_g, ndirs, Nx, Ny)
+    T = eltype(phi_land)
+    fill!(land_w, zero(T))
+    @inbounds for k in eachindex(tape.w)       # land_w <- share to grounded neighbours
+        si = tape.src_i[k]
+        si == 0 && continue
+        land_w[si, tape.src_j[k]] += tape.w[k]
+    end
+    @inbounds for j in 1:Ny, i in 1:Nx       # the cell's own outflow: share and potential of its LAND outlets
+        phi_land[i, j] = zero(T)
+        if mask[i, j] != GROUNDED
+            land_w[i, j] = zero(T)
+            continue
+        end
+        n_outlet, n_land, s = 0, 0, zero(T)
+        for d in 1:ndirs
+            di, dj = ROUTE_OFFSETS[d]
+            ni, nj = i + di, j + dj
+            in_domain(ni, nj, Nx, Ny) || continue
+            m = mask[ni, nj]
+            m == LAND && (n_land += 1; s += rho_w_g * b[ni, nj])
+            (m == OCEAN || m == LAND) && (n_outlet += 1)
+        end
+        out = clamp(one(T) - land_w[i, j], zero(T), one(T))
+        land_w[i, j] = n_outlet > 0 ? out * n_land / n_outlet : zero(T)
+        phi_land[i, j] = n_outlet > 0 ? out * s / n_outlet : zero(T)    # weighted sum, normalised at the marker
+    end
+    @inbounds for k in reverse(eachindex(tape.w))
+        di, dj, si = tape.dst_i[k], tape.dst_j[k], tape.src_i[k]
+        if si == 0                              # dst complete: weighted sum -> mean
+            W = land_w[di, dj]
+            phi_land[di, dj] = W > 0 ? phi_land[di, dj] / W : T(-Inf)
+        else
+            W = land_w[di, dj]
+            W > 0 || continue
+            wk = tape.w[k] * W
+            sj = tape.src_j[k]
+            phi_land[si, sj] += wk * max(rho_w_g * b[di, dj], phi_land[di, dj])
+            land_w[si, sj] += wk
+        end
+    end
+    @inbounds for j in 1:Ny, i in 1:Nx
+        mask[i, j] == GROUNDED || (phi_land[i, j] = T(-Inf))
+    end
+    return phi_land
 end
 
 

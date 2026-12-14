@@ -338,13 +338,28 @@ end
 $(TYPEDSIGNATURES)
 
 `N` of a cell whose routed water reaches the ocean in fraction `marine` (the rest leaves on land):
-`marine * grounding_line_correction(N_inf) + (1 - marine) * N_inf`. A cell that drains all to the ocean
-gets Eq. (20); one that drains all to land keeps `N_inf`, as the paper prescribes for land-terminating
-ice. The blend keeps `N` continuous where the drainage divide between the two outlets moves.
+`marine * grounding_line_correction(N_inf) + (1 - marine) * N_land`. A cell that drains all to the ocean
+gets Eq. (20). The water that leaves on land keeps `N_land = N_inf`, as the paper prescribes for
+land-terminating ice, or, with `land_outlet = true`, `N_land = min(N_inf, max(phi0 - phi_land, N_f))`
+with `phi0 = rho_i g H + rho_w g B`: the water cannot drain to an outlet whose potential `phi_land` is
+higher than its own. Where the bed downstream is no higher than the cell's, `phi0 - phi_land >= p_i >= N_inf`
+and the limit is inactive. The blend keeps `N` continuous where the drainage divide between the outlets moves.
 """
-function outlet_corrected_pressure(p::AguamentiParams, N_inf, h, b, marine)
-    marine > 0 || return N_inf
-    return marine * grounding_line_correction(p, N_inf, h, b) + (1 - marine) * N_inf
+function outlet_corrected_pressure(p::AguamentiParams, N_inf, h, b, marine, phi_land)
+    N_land = p.land_outlet ? land_outlet_pressure(p, N_inf, h, b, phi_land) : N_inf
+    marine > 0 || return N_land
+    return marine * grounding_line_correction(p, N_inf, h, b) + (1 - marine) * N_land
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+`min(N_inf, max(phi0 - phi_land, N_f))`, `phi0 = rho_i g H + rho_w g B`: the effective pressure of water
+that must reach a land outlet of potential `phi_land` (`-Inf`: none, `N_inf` is kept).
+"""
+@inline function land_outlet_pressure(p::AguamentiParams, N_inf, h, b, phi_land)
+    dphi = p.rho_i * p.g * h + p.rho_w * p.g * b - phi_land
+    return min(N_inf, max(dphi, oftype(N_inf, p.N_f)))
 end
 
 

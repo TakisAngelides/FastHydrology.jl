@@ -1337,4 +1337,39 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test all(0 .<= f .<= 1) && any(f .> 0.5) && any(f .< 0.5)
         @test all(mh.N_inf[I] >= mh.N_wet[I] - 1e-6 for I in gr)
     end
+
+    @testset "land_outlet: the land water stays above its outlet" begin
+        grid, state = aguamenti_margin()
+        gr = findall(==(GROUNDED), state.mask)
+        on_land(b_out) = (mask = copy(state.mask); mask[end, :] .= LAND; b = copy(state.b); b[end, :] .= b_out;
+                          HydroState(grid, HydroMask(mask), state.h, b))
+        run(st; kw...) = (m = aguamenti_model(grid; kappa = 0.0, max_iters = 50, kw...); update_steady_state!(m, grid, st); m)
+        # outlet below the bed (the bed falls to the snout): the limit is inactive, N = N_inf as without it
+        sl = on_land(state.b[end, 1] - 50)
+        m0, m1 = run(sl), run(sl; land_outlet = true)
+        @test all(m1.N_wet[I] == m1.N_inf[I] for I in gr)
+        @test all(m1.phi_land[I] ≈ m1.rho_w * m1.g * (state.b[end, 1] - 50) for I in gr if I[1] == grid.Nx - 1)
+        @test all(m1.land_w[I] ≈ 1 for I in gr)
+        # outlet 500 m above the bed: an overdeepening behind the snout
+        so = on_land(500.0)
+        m0, m1 = run(so), run(so; land_outlet = true)
+        p = m1.params
+        dphi(I) = p.rho_i * p.g * so.h[I] + p.rho_w * p.g * (so.b[I] - 500.0)
+        @test all(m0.N_wet[I] == m0.N_inf[I] for I in gr)                       # default: the paper, N_inf
+        @test all(m1.N_wet[I] <= max(dphi(I), p.N_f) * (1 + 1e-12) for I in gr)
+        @test any(m1.N_wet[I] < m1.N_inf[I] - 1e3 for I in gr)
+        @test all(m1.phi_land[I] >= p.rho_w * p.g * 500.0 * (1 - 1e-12) for I in gr)
+        @test m1.info.converged && all(isfinite, so.N)
+        # a riegel: a grounded row 300 m above the outlet; the water upstream must cross it at p_w >= 0
+        sr = on_land(0.0)
+        b = copy(sr.b); b[end - 1, :] .= 300.0
+        sr = HydroState(grid, HydroMask(Int.(sr.mask)), state.h, b)
+        mr = run(sr; land_outlet = true)
+        @test all(mr.phi_land[I] >= mr.rho_w * mr.g * 300.0 * (1 - 1e-12) for I in gr if I[1] < grid.Nx - 1)
+        @test all(isapprox(mr.phi_land[I], 0; atol = 1e-6) for I in gr if I[1] == grid.Nx - 1)
+        # all to the ocean: the option changes nothing
+        ma, mb = run(state), run(state; land_outlet = true)
+        @test ma.N_wet == mb.N_wet
+        @test all(isinf, mb.phi_land[gr])
+    end
 end
