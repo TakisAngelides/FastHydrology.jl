@@ -224,7 +224,6 @@ struct AguamentiWorkspace{A}
     kappa    ::A  # soft-bed (till) area fraction [0-1]
     h_t      ::A  # active till thickness [m]
     k_t      ::A  # till permeability [m2]
-    c_0      ::A  # till cohesion [Pa]
     D_s      ::A  # mobile grain size of the till [m]
     cold     ::A  # 1 where the base is cold (thermal mask from the ice model), else 0
     # State (carried in time)
@@ -346,8 +345,8 @@ band.
 
 # Keywords (bed data, scalar or field)
 
-`h_t = 5.0` (till thickness [m]), `k_t = 1e-16` (till permeability [m2]), `c_0 = 20e3` (till cohesion
-[Pa]), `D_s = 2e-3` (grain size [m]), `cold = nothing` (thermal mask: `true`/`1` where the base is
+`h_t = 5.0` (till thickness [m]), `k_t = 1e-16` (till permeability [m2]), `D_s = 2e-3` (grain size
+[m]), `cold = nothing` (thermal mask: `true`/`1` where the base is
 cold; `nothing` = temperate everywhere), `i_eb = nothing` (water from above [kg/m2/s]).
 
 # Keywords (initial state)
@@ -360,9 +359,9 @@ to the bounds), `chi0 = 0.0` (initial channel indicator).
 `glen_n = 3`, `rho_i = 917`, `rho_w = 1000`, `rho_sw = 1028`, `L_w = 3.35e5`, `eta_w = 1.8e-3`,
 `g = 9.81`, `h_r = 0.1`, `l_r = 2`, `h_rs = 0.02`, `l_rs = 0.5`, `c_d = 2/n^n`, `k_d = 1e-2`,
 `Re_c = 1000`, `c_e = 2/n^n`, `f = 0.1`, `alpha = 5/4`, `beta = 3/2`, `l_h = 10e3`, `l_s = 300`,
-`S_c = 0.045`, `drho_s = 1650`, `F_b = 5`, `kappa_c = 0.5`, `e_r = 0.69`, `N_r = 1e3`, `C_t = 0.12/ln 10` (natural log, Eq. 18a),
-`e_max = 0.9`, `e_min = 0.3`, `B = 0.8`, `eps_u = 0.01`. The parameters of Table B2 (SHMIP, v2) are
-passed the same way, e.g. `rho_i = 910`, `c_0 = 100e3`, with `A_visc_in = 2.5e-25` and
+`S_c = 0.045`, `drho_s = 1650`, `e_r = 0.69`, `N_r = 1e3`, `C_t = 0.12/ln 10` (natural log, Eq. 18a),
+`e_max = 0.9`, `e_min = 0.3`, `B = 0.8`, `N_f = 40e3` (floor on the effective pressure [Pa], Eq. 19).
+The SHMIP parameters are passed the same way, e.g. `rho_i = 910`, with `A_visc_in = 2.5e-25` and
 `abs_v_b_in = 1e-6` as fields.
 
 # Keywords (element options)
@@ -458,7 +457,7 @@ function AguamentiHydroModel(
     G_in::AbstractArray{<:AbstractFloat},
     q_T_in::AbstractArray{<:AbstractFloat};
     # Bed data
-    h_t = 5.0, k_t = 1e-16, c_0 = 20e3, D_s = 2e-3, cold = nothing, i_eb = nothing,
+    h_t = 5.0, k_t = 1e-16, D_s = 2e-3, cold = nothing, i_eb = nothing,
     # Initial state
     N_t0 = nothing, chi0 = 0.0,
     # Ice and water
@@ -470,10 +469,10 @@ function AguamentiHydroModel(
     c_e = nothing, f = 0.1, alpha = 5/4, beta = 3/2, l_h = 10e3,
     # Canal
     l_s = 300.0, S_c = 0.045, drho_s = 1650.0,
-    # Till strength and reservoir
-    F_b = 5.0, kappa_c = 0.5, e_r = 0.69, N_r = 1e3, C_t = 0.12 / log(10), e_max = 0.9, e_min = 0.3, B = 0.8,
+    # Till reservoir
+    e_r = 0.69, N_r = 1e3, C_t = 0.12 / log(10), e_max = 0.9, e_min = 0.3, B = 0.8,
     # Flux balance
-    eps_u = 0.01,
+    N_f = 40e3,
     # Element options
     sheet_law::AbstractSheetLaw = LaminarTurbulentSheetLaw(), channels::Bool = true,
     # Numerical
@@ -512,9 +511,8 @@ function AguamentiHydroModel(
         T(h_r), T(l_r), T(h_rs), T(l_rs), c_d, T(k_d), T(Re_c),
         c_e, f, T(alpha), T(beta), K_h, T(l_h),
         T(l_s), T(S_c), T(drho_s), k_can,
-        T(F_b), T(kappa_c),
         T(e_r), T(N_r), T(C_t), T(e_max), T(e_min), T(B),
-        T(eps_u), T(Psi_min), T(N_lo), T(N_hi), Int(root_iters), T(chi_min), T(chi_developed),
+        T(N_f), T(Psi_min), T(N_lo), T(N_hi), Int(root_iters), T(chi_min), T(chi_developed),
         convert_sheet_law(T, sheet_law), channels)
 
     # The routing engine: K24's potential, routing and source terms. Its own effective-pressure
@@ -542,9 +540,9 @@ function AguamentiHydroModel(
     channels || all(iszero, chi) || throw(ArgumentError("chi0 must be 0 with channels = false"))
 
     workspace = AguamentiWorkspace(
-        alloc_field(grid, T.(kappa_in)), field(h_t), field(k_t), field(c_0), field(D_s), cold_field,
+        alloc_field(grid, T.(kappa_in)), field(h_t), field(k_t), field(D_s), cold_field,
         N_t, chi,
-        (alloc_field(grid) for _ in 1:(fieldcount(AguamentiWorkspace) - 8))...)
+        (alloc_field(grid) for _ in 1:(fieldcount(AguamentiWorkspace) - 7))...)
 
     return AguamentiHydroModel(params, routing_potential, till_exchange, dissipation_rule, routing, workspace, Int(max_iters), T(rtol), T(routing_relaxation), Bool(lagged_friction), Bool(verbose),
                                AguamentiSolveInfo{T}())
@@ -564,11 +562,11 @@ N_responds_to_ub(::AguamentiHydroModel) = true
 $(TYPEDSIGNATURES)
 
 Update the bed data and supply fields of an [`AguamentiHydroModel`](@ref) between solves, in place.
-Any keyword left at `nothing` is unchanged: `kappa`, `abs_v_b`, `A_visc`, `h_t`, `k_t`, `c_0`, `D_s`,
+Any keyword left at `nothing` is unchanged: `kappa`, `abs_v_b`, `A_visc`, `h_t`, `k_t`, `D_s`,
 `cold` (thermal mask), and the heat terms `G`, `q_T`, `i_eb` (via [`set_basal_terms!`](@ref)).
 """
 function set_aguamenti_inputs!(model::AguamentiHydroModel; kappa = nothing, abs_v_b = nothing, A_visc = nothing,
-                               h_t = nothing, k_t = nothing, c_0 = nothing, D_s = nothing, cold = nothing,
+                               h_t = nothing, k_t = nothing, D_s = nothing, cold = nothing,
                                G = nothing, q_T = nothing, i_eb = nothing)
     r = model.routing
     if kappa !== nothing
@@ -579,7 +577,6 @@ function set_aguamenti_inputs!(model::AguamentiHydroModel; kappa = nothing, abs_
     A_visc === nothing || (r.A_visc .= A_visc)
     h_t === nothing || (model.h_t .= h_t)
     k_t === nothing || (model.k_t .= k_t)
-    c_0 === nothing || (model.c_0 .= c_0)
     D_s === nothing || (model.D_s .= D_s)
     cold === nothing || (model.cold .= (cold .!= 0))
     set_basal_terms!(r; G = G, q_T = q_T, i_eb = i_eb)

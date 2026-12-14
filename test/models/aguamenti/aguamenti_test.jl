@@ -2,9 +2,9 @@ using FastHydrology
 using FastHydrology: AguamentiParams, sheet_flux, film_flux, sheet_saturation_flux, sheet_N_for_flux,
     channel_discharge, channel_N_for_flux, canal_depth, canal_discharge, canal_N_for_flux, critical_flux,
     onset_flux, channel_growth_rate, total_flux, saddle_node_flux, flux_balance_root, regime_pressure,
-    strength_bound, grounding_line_correction, advance_channel_indicator, steady_channel_indicator,
+    canal_cover_pressure, canal_cover, grounding_line_correction, advance_channel_indicator, steady_channel_indicator,
     till_void_ratio, till_stress, till_bounds, till_consolidation_time, till_relax, till_from_exchange,
-    AGUAMENTI_UPLIFT, AGUAMENTI_PRESSURIZED, AGUAMENTI_FREE_SURFACE, AGUAMENTI_STRENGTH, AGUAMENTI_DRY,
+    AGUAMENTI_UPLIFT, AGUAMENTI_PRESSURIZED, AGUAMENTI_FREE_SURFACE, AGUAMENTI_DRY,
     AGUAMENTI_COLD, AGUAMENTI_NOT_GROUNDED
 using Test
 
@@ -16,6 +16,18 @@ function aguamenti_margin(Nx = 12, Ny = 6; bump = 0.0)
     L = Nx * grid.dx
     h = [600.0 + 1400.0 * sqrt(max(0.0, 1 - (i - 0.5) * grid.dx / L)) for i in 1:Nx, j in 1:Ny]
     b = [-100.0 - 200.0 * (i - 0.5) * grid.dx / L + bump * sin(j) for i in 1:Nx, j in 1:Ny]
+    mask = fill(GROUNDED, Nx, Ny); mask[end, :] .= OCEAN
+    return grid, HydroState(grid, HydroMask(mask), h, b)
+end
+
+# The same grid with the ice a height `hab` above flotation everywhere and a bed rising towards the
+# ocean (so the water still flows seawards): Eq. (20) then caps N at rho_i g h + rho_sw g b, about
+# rho_i g hab, the only place where N falls below the stress of the till away from the floor.
+function aguamenti_afloat(Nx = 12, Ny = 6; hab = 15.0, rho_i = 917.0, rho_sw = 1028.0)
+    grid = ArrayHydroGrid(Nx, Ny, (0.0, Nx * 5e3), (0.0, Ny * 5e3))
+    L = Nx * grid.dx
+    b = [-300.0 + 200.0 * (i - 0.5) * grid.dx / L for i in 1:Nx, j in 1:Ny]
+    h = -b .* (rho_sw / rho_i) .+ hab
     mask = fill(GROUNDED, Nx, Ny); mask[end, :] .= OCEAN
     return grid, HydroState(grid, HydroMask(mask), h, b)
 end
@@ -114,7 +126,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         N1, chan = flux_balance_root(p, q, 1.0, 0.0, Psi, u_b, A, 2e-3, p_i, q_sn)
         @test chan && N1 > N_m
         @test total_flux(p, N1, 1.0, 0.0, Psi, u_b, A, 2e-3) ≈ q rtol = 1e-6
-        @test regime_pressure(p, N0, p_i, Inf) == (p.eps_u * p_i, AGUAMENTI_UPLIFT)
+        @test regime_pressure(p, N0, p_i) == (min(p.N_f, p_i), AGUAMENTI_UPLIFT)
         # Bistable band: the channelized root lies above the sheet root
         if q_sn < 0.7q_sat
             q = 0.7q_sat
@@ -133,13 +145,20 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         Na, _ = flux_balance_root(p, 1e2 / YR, 0.0, 1.0, Psi, u_b, A, 2e-3, p_i, 0.0)
         Nb, _ = flux_balance_root(p, 1e4 / YR, 0.0, 1.0, Psi, u_b, A, 2e-3, p_i, 0.0)
         @test 0 < Nb < Na
-        # Regimes and the strength bound (P2)
-        @test strength_bound(p, 0.6, 20e3) ≈ 1e5
-        @test strength_bound(p, 0.4, 20e3) == Inf
-        @test regime_pressure(p, 5e5, 2e7, 1e5) == (2e5, AGUAMENTI_UPLIFT)    # floor eps_u p_i above N_0
-        @test regime_pressure(p, 5e5, 2e6, 1e5) == (1e5, AGUAMENTI_STRENGTH)
-        @test regime_pressure(p, 3e6, 2e6, Inf) == (2e6, AGUAMENTI_FREE_SURFACE)
-        @test regime_pressure(p, 1e6, 2e6, Inf) == (1e6, AGUAMENTI_PRESSURIZED)
+        # Regimes, Eq. (19): N_inf = min(p_i, max(N*, N_f)), N_f = 40 kPa
+        @test p.N_f == 40e3
+        @test regime_pressure(p, 0.0, 2e6) == (40e3, AGUAMENTI_UPLIFT)          # no root
+        @test regime_pressure(p, 2e4, 2e6) == (40e3, AGUAMENTI_UPLIFT)          # root below the floor
+        @test regime_pressure(p, 5e4, 2e6) == (5e4, AGUAMENTI_PRESSURIZED)
+        @test regime_pressure(p, 1e6, 2e6) == (1e6, AGUAMENTI_PRESSURIZED)
+        @test regime_pressure(p, 3e6, 2e6) == (2e6, AGUAMENTI_FREE_SURFACE)
+        @test regime_pressure(p, 0.0, 3e4) == (3e4, AGUAMENTI_UPLIFT)           # thin ice: capped at p_i
+        # Canal cover, Eq. (16): w/l_s = (N_c/N)^n, N_c independent of Psi
+        N_c = canal_cover_pressure(p, A, 2e-3)
+        h_s = canal_depth(p, 100.0, 2e-3)
+        @test N_c ≈ (p.k_can * (h_s * 100.0)^1.5 / (p.rho_i * p.L_w * p.c_e * A * p.l_s))^(1 / p.n) rtol = 1e-12
+        @test canal_cover(p, N_c, A, 2e-3) ≈ 1 rtol = 1e-12
+        @test canal_cover(p, 2N_c, A, 2e-3) ≈ 2.0^(-p.n) rtol = 1e-12
         # Grounding-line correction: 0 at flotation, -> N_inf far upstream
         hf = 1000.0; bf = -p.rho_i * hf / p.rho_sw
         @test grounding_line_correction(p, 1e6, hf, bf) ≈ 0 atol = 1e-6
@@ -200,7 +219,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
                 chi = advance_channel_indicator(p, chi, q, q_on, q_sn, channel_growth_rate(p, q, Psi, u_b), N, A, dt)
                 N_star, _ = flux_balance_root(p, q, closing || q >= q_sn ? chi : 0.0, 0.0, Psi, u_b, A, D_s, p_i, q_sn;
                                               developing = q >= q_on, N_sn)
-                N = regime_pressure(p, N_star, p_i, Inf)[1]
+                N = regime_pressure(p, N_star, p_i)[1]
                 push!(Ns, N)
             end
             return maximum(abs, diff(Ns)) / (maximum(Ns) - minimum(Ns)), N, chi
@@ -300,10 +319,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test all(state.N[end, :] .== 0)
             @test all(m.regime[end, :] .== AGUAMENTI_NOT_GROUNDED)
             # Upstream of the boundary layer N is N_inf, which respects the floor and the bounds
-            @test all(m.N_inf[g...] .>= p.eps_u .* p_i[g...] .- 1e-6)
-            if kappa >= p.kappa_c
-                @test all(m.N_inf[g...] .<= max.(p.F_b * 20e3, p.eps_u .* p_i[g...]) .+ 1e-6)
-            end
+            @test all(m.N_inf[g...] .>= min.(p.N_f, p_i[g...]) .- 1e-6)
+            @test all(m.N_inf[g...] .<= p_i[g...] .+ 1e-6)
             @test all(m.mdot_t .== 0)                               # till in equilibrium
             wet = (m.dry .== 0) .& (state.mask .== GROUNDED)
             @test all(m.N_t[I] ≈ clamp(m.N_wet[I], till_bounds(p, p_i[I])...) for I in findall(wet))
@@ -334,7 +351,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         grid, state = aguamenti_margin()
         Nx, Ny = grid.Nx, grid.Ny
         cold = zeros(Nx, Ny); cold[1, 1] = 1; cold[3, 2] = 1
-        m = aguamenti_model(grid; kappa = 0.8, k_t = 1e-17, cold = cold, N_t0 = 2e6)
+        m = aguamenti_model(grid; kappa = 0.8, k_t = 1e-17, cold = cold, N_t0 = 2e6, G = 5.0)
         for _ in 1:3
             step!(m, grid, state, 0.5YR)
         end
@@ -368,23 +385,28 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         wet = (m2.dry .== 0) .& (state.mask .== GROUNDED)
         @test count(wet) > 0
         @test maximum(abs.(m2.N_t[wet] .- clamp.(state.N[wet], Nmin, Inf)) ./ state.N[wet]) < 1e-3
-        # ... while a supply below the till's demand is absorbed entirely (dry cells), and N_t falls towards N
+        # ... while a supply below the till's demand is absorbed entirely (dry cells), and N_t falls towards N.
+        # The till only takes all the water where the N of a cell left without water is below N_t: with
+        # the bounds of Eq. (19) that N is close to p_i on the margin, so the ice is put near flotation,
+        # where Eq. (20) lowers it.
+        _, s5 = aguamenti_afloat()
         m5 = aguamenti_model(grid; kappa = 1.0, k_t = 1e-13, N_t0 = 5e5, G = 0.5)
         Nt_prev = copy(m5.N_t)
         for _ in 1:3
-            step!(m5, grid, state, YR)
+            step!(m5, grid, s5, YR)
             @test all(m5.N_t[1:Nx-1, :] .< Nt_prev[1:Nx-1, :])
             Nt_prev .= m5.N_t
         end
         @test all(m5.dry[1:Nx-1, :] .== 1) && all(m5.q .== 0)
         @test m5.mdot_t[1:Nx-1, :] ≈ m5.mdot_total[1:Nx-1, :] ./ p.rho_w rtol = 1e-10
 
-        # A dry cell: a till that can absorb more than the supply takes all of it
+        # A dry cell: a till that can absorb more than the supply takes all of it (near flotation, as above)
+        _, s3 = aguamenti_afloat(; hab = 100.0)
         m3 = aguamenti_model(grid; kappa = 1.0, k_t = 1e-14, N_t0 = 9e6, G = 0.02)
-        step!(m3, grid, state, 0.1YR)
+        step!(m3, grid, s3, 0.1YR)
         @test any(m3.dry .== 1)
-        d = findall((m3.dry .== 1) .& (m3.cold .== 0) .& (state.mask .== GROUNDED))
-        @test all(state.N[d] .== min.(m3.N_t[d], m3.p_i[d]))
+        d = findall((m3.dry .== 1) .& (m3.cold .== 0) .& (s3.mask .== GROUNDED))
+        @test all(s3.N[d] .== min.(m3.N_t[d], m3.p_i[d]))
         @test all(m3.regime[d] .== AGUAMENTI_DRY)
 
         # Undrained response under thinning, no exchange possible (impermeable till)
@@ -466,13 +488,12 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test !mh.info.dissipation_held && isnan(mh.info.res_diss) && !mf.info.dissipation_held
             @test s_free.N == s_held.N && mf.chi == mh.chi
         end
-        # the failure it fixes: with till (kappa = 0.5) the first step of the margin (G = 10) keeps moving
-        # at the 1e-6 level with the free rule; the default holds the dissipation flux at sweep 10 and
-        # converges at the next sweep
-        for kap in (0.5, 1.0)
-            gf, sf = aguamenti_margin(); gh, sh = aguamenti_margin()
-            mf1 = aguamenti_model(gf; kappa = kap, G = 10.0, dissipation_rule = FreeDissipation())
-            mh1 = aguamenti_model(gh; kappa = kap, G = 10.0)
+        # the failure it fixes: with till (kappa = 0.5) the first step of the bumped margin (G = 5) keeps
+        # moving with the free rule; the default holds the dissipation flux at sweep 10 and converges
+        for kap in (0.5,)
+            gf, sf = aguamenti_margin(; bump = 50.0); gh, sh = aguamenti_margin(; bump = 50.0)
+            mf1 = aguamenti_model(gf; kappa = kap, G = 5.0, dissipation_rule = FreeDissipation())
+            mh1 = aguamenti_model(gh; kappa = kap, G = 5.0)
             step!(mf1, gf, sf, 1.0); step!(mh1, gh, sh, 1.0)
             @test !mf1.info.converged && mf1.info.iters == mf1.max_iters
             @test mh1.info.converged && mh1.info.iters <= HeldDissipation().after + 1
@@ -816,7 +837,10 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
                 @test ml.N_t[c] ≈ Nt0[c] - ml.stiffness[c] * ml.mdot_t[c] * dt rtol = 1e-10
             end
         end
-        # for short steps the two exchanges agree: N^(j-1) and the N of the end of the step differ little
+        # for short steps the two exchanges agree to first order: the lagged one relaxes the till towards
+        # N^(j-1) (here the steady N), the implicit one towards the N of the end of the step. On a soft bed
+        # N follows the flux (the canal root, Eq. 19), which the uptake changes: here by ~7%, so the
+        # demands, proportional to N_t - N, differ by ~1%
         res = map((ImplicitTillExchange(), LaggedTillExchange())) do te
             _, s1 = aguamenti_margin()
             m1 = aguamenti_model(grid; kappa = 1.0, k_t = 1e-17, N_t0 = 1e6, G = 5.0, till_exchange = te)
@@ -826,8 +850,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             copy(m1.N_t), copy(m1.mdot_t)
         end
         gr = findall(state.mask .== GROUNDED)
-        @test maximum(abs.(res[1][1][gr] .- res[2][1][gr])) <= 1e-5 * maximum(abs.(res[1][1][gr] .- 1e6))
-        @test maximum(abs.(res[1][2][gr] .- res[2][2][gr])) <= 1e-5 * maximum(abs.(res[1][2][gr]))
+        @test maximum(abs.(res[1][1][gr] .- res[2][1][gr])) <= 2e-2 * maximum(abs.(res[1][1][gr] .- 1e6))
+        @test maximum(abs.(res[1][2][gr] .- res[2][2][gr])) <= 2e-2 * maximum(abs.(res[1][2][gr]))
         @test maximum(abs.(res[1][1][gr] .- 1e6)) > 0
         # the lagged uptake functor of the replay does not allocate
         lu = FastHydrology.till_uptake(ml.till_exchange, ml, state, FastHydrology.StepMode(dt, nothing), area)
@@ -1142,15 +1166,14 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test phi2 ≈ 3phi1 - 1 rtol = 1e-14
         end
         @test F.growth_factors(pt, law, 1.0) == (5 / 12, 1 / 4)
-        # critical flux: Hewitt's laminar value whatever the sheet law (Part 1 text, Gregov's aguamenti.py)
+        # critical flux (Eq. C7): phi_2 q Psi = rho_i L_w u_b h_r/l_r with phi_2 = 1/4, eight times Hewitt's laminar value
         c = pt.rho_i * pt.L_w * u_b * pt.h_r / (pt.l_r * 100.0)
-        @test critical_flux(pt, 100.0, u_b) ≈ c / 2 rtol = 1e-14
-        @test critical_flux(pt, 100.0, u_b) ≈ critical_flux(p_lam, 100.0, u_b) rtol = 1e-14
-        @test onset_flux(pt, 100.0, u_b) == min(sheet_saturation_flux(pt, 100.0), c / 2)
-        # a pressurized turbulent sheet has Lambda_0 > 0 above phi_2 q Psi = rho_i L_w u_b h_r/l_r, i.e. q = 4c
-        # (slow sliding, so that this lies below q_h,sat)
+        @test critical_flux(pt, 100.0, u_b) ≈ 4c rtol = 1e-14
+        @test critical_flux(pt, 100.0, u_b) ≈ 8 * critical_flux(p_lam, 100.0, u_b) rtol = 1e-8
+        @test onset_flux(pt, 100.0, u_b) == min(sheet_saturation_flux(pt, 100.0), 4c)
+        # a pressurized sheet channelizes above q_Lambda (slow sliding, so that q_Lambda < q_h,sat)
         u_slow = 1e-3 * u_b
-        q_L = 4 * pt.rho_i * pt.L_w * u_slow * pt.h_r / (pt.l_r * 100.0)
+        q_L = critical_flux(pt, 100.0, u_slow)
         @test q_L < sheet_saturation_flux(pt, 100.0)
         @test channel_growth_rate(pt, 0.9q_L, 100.0, u_slow) == 0
         @test channel_growth_rate(pt, 1.1q_L, 100.0, u_slow) > 0
@@ -1262,12 +1285,12 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         grid, state = aguamenti_margin()
         nx, ny = grid.Nx, grid.Ny
         m = AguamentiHydroModel(grid, zeros(nx, ny), fill(1e-6, nx, ny), fill(2.5e-25, nx, ny), fill(0.1, nx, ny),
-                                zeros(nx, ny); rho_i = 910.0, c_0 = 100e3, glen_n = 3, k_d = 0.01, h_r = 0.1, l_r = 2.0,
+                                zeros(nx, ny); rho_i = 910.0, N_f = 1e4, glen_n = 3, k_d = 0.01, h_r = 0.1, l_r = 2.0,
                                 Re_c = 1000.0, l_h = 10e3, f = 0.1, h_rs = 0.02, l_rs = 0.5, D_s = 2e-3, S_c = 0.045,
-                                drho_s = 1650.0, l_s = 300.0, F_b = 5.0, sheet_law = TurbulentSheetLaw(; k_s = 5e-3),
+                                drho_s = 1650.0, l_s = 300.0, sheet_law = TurbulentSheetLaw(; k_s = 5e-3),
                                 channels = false)
-        @test m.params.rho_i == 910 && m.params.n == 3 && m.params.F_b == 5
-        @test all(m.c_0 .== 100e3) && all(m.A_visc .== 2.5e-25) && all(m.abs_v_b .== 1e-6)
+        @test m.params.rho_i == 910 && m.params.n == 3 && m.params.N_f == 1e4
+        @test all(m.A_visc .== 2.5e-25) && all(m.abs_v_b .== 1e-6)
         @test m.params.sheet_law.k_s == 5e-3 && !m.params.channels
         update_steady_state!(m, grid, state)
         @test all(isfinite, state.N)

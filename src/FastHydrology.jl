@@ -63,7 +63,7 @@ export GROUNDED, OCEAN, LAND, OTHER_BASIN, HydroMask, classify_mask
 export AbstractHydroModel, KazmierczakHydroModel, HABHydroModel, ShaktiHydroModel
 
 # models/aguamenti
-export AguamentiHydroModel, AbstractRoutingPotential, HydraulicRouting, GeometricRouting, WeightedRouting, set_aguamenti_inputs!
+export AguamentiHydroModel, AbstractRoutingPotential, HydraulicRouting, GeometricRouting, WeightedRouting, set_aguamenti_inputs!, canal_cover_pressure, canal_cover
 export AbstractTillExchange, ImplicitTillExchange, LaggedTillExchange
 export AbstractUptakeChi, StepStartChi, LatestChi
 export AbstractDissipationRule, HeldDissipation, FreeDissipation

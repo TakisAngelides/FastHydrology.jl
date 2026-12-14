@@ -361,7 +361,6 @@ function (tu::TillUptake)(i, j, W)
         N_t, h_t, k_t, h, b = ws.N_t[i, j], ws.h_t[i, j], ws.k_t[i, j], state.h[i, j], state.b[i, j]
         dH = tu.dH_dt === nothing ? z : tu.dH_dt[i, j]
     end
-    N0 = strength_bound(p, kappa, ws.c_0[i, j])
     q_on, q_sn, N_sn = ws.q_on[i, j], ws.q_sn[i, j], ws.N_sn[i, j]      # per solve, update_channel_thresholds!
     dt = tu.dt
     ax, ay, bx, by = uptake_flux_coefficients(tu.q_conversion, tu, i, j)
@@ -370,7 +369,7 @@ function (tu::TillUptake)(i, j, W)
         out = max(W - u * tu.area, z)
         q = min(max(hypot(ax + bx * out, ay + by * out), q_min), q_max)
         N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on, N_sn)
-        N_inf, _ = regime_pressure(p, N_star, p_i, N0)
+        N_inf, _ = regime_pressure(p, N_star, p_i)
         return grounding_line_correction(p, N_inf, h, b)
     end
     coeffs = till_relax_coefficients(p, N_t, dt, h_t, k_t, p_i, dH)
@@ -536,7 +535,7 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
 
         N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on,
                                                 N_sn = ws.N_sn[i, j])
-        N_inf, regime = regime_pressure(p, N_star, p_i, strength_bound(p, kappa, ws.c_0[i, j]))
+        N_inf, regime = regime_pressure(p, N_star, p_i)
         N = grounding_line_correction(p, N_inf, state.h[i, j], state.b[i, j])
 
         ws.N_star[i, j] = N_star; ws.N_inf[i, j] = N_inf; ws.N_wet[i, j] = N

@@ -65,7 +65,7 @@ $(TYPEDSIGNATURES)
 Physical constants and solver configuration of [`AguamentiHydroModel`](@ref), with the defaults of
 Tables C1 and C2 of Gregov et al. (Aguamenti v1.0), the flow law of the distributed elements
 (`sheet_law`, see [`AbstractSheetLaw`](@ref)) and whether channels are represented (`channels`).
-Spatially varying bed data (`kappa`, `h_t`, `k_t`, `c_0`, `D_s`) live on the model's workspace as
+Spatially varying bed data (`kappa`, `h_t`, `k_t`, `D_s`) live on the model's workspace as
 fields instead.
 """
 struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
@@ -97,9 +97,6 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     S_c     ::T   # Shields threshold
     drho_s  ::T   # grain-water density difference rho_s - rho_w [kg/m3]
     k_can   ::T   # canal conductivity sqrt(8/(rho_w f))
-    # Till strength
-    F_b     ::T   # bearing factor
-    kappa_c ::T   # till connectivity threshold
     # Till reservoir
     e_r     ::T   # reference void ratio
     N_r     ::T   # reference effective stress [Pa]
@@ -108,7 +105,7 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     e_min   ::T   # densest void ratio
     B       ::T   # Skempton coefficient
     # Flux balance
-    eps_u   ::T   # uplift floor, fraction of p_i
+    N_f     ::T   # floor on the effective pressure [Pa] (prescription P2, Eq. 19)
     Psi_min ::T   # floor on the hydraulic gradient used by the elements [Pa/m] (numerical guard for flat potentials)
     N_lo    ::T   # lower end of the effective-pressure search interval [Pa]
     N_hi    ::T   # upper end of the search interval of the saddle-node minimum [Pa]
@@ -303,10 +300,26 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Till strength bound `N_0^kappa` of Eq. (22b): the bearing capacity `F_b c_0` (Eq. 17) where the till
-fraction is connected (`kappa >= kappa_c`, prescription P2), unbounded otherwise.
+Cover pressure `N_c` of Eq. (16): the effective pressure at which canals are as wide as their spacing,
+`N_c = [k_can (h_can Psi)^(3/2) / (rho_i L_w c_e A l_s)]^(1/n)`, with the canal floor stress
+`h_can Psi = S_c (rho_s - rho_w) g D_s` fixed by the Shields threshold (Eq. 16b), so `N_c` does not depend
+on `Psi`. Below `N_c` the canals would merge (`canal_cover > 1`). Diagnostic only; `N_cover` in Thomas
+Gregov's `aguamenti.py`.
 """
-strength_bound(p::AguamentiParams, kappa, c_0) = kappa >= p.kappa_c ? p.F_b * c_0 : oftype(c_0, Inf)
+function canal_cover_pressure(p::AguamentiParams, A, D_s)
+    stress = p.S_c * p.drho_s * p.g * D_s
+    return (p.k_can * stress * sqrt(stress) / (p.rho_i * p.L_w * p.c_e * A * p.l_s))^(1 / p.n)
+end
+
+
+"""
+$(TYPEDSIGNATURES)
+
+Fraction `w / l_s = (N_c / N)^n` of the bed covered by canals of width `w` at effective pressure `N`,
+Eq. (16), with `N_c` from [`canal_cover_pressure`](@ref). Diagnostic only; `canal_cover` in
+`aguamenti.py`.
+"""
+canal_cover(p::AguamentiParams, N, A, D_s) = (canal_cover_pressure(p, A, D_s) / N)^p.n
 
 
 """
@@ -332,12 +345,28 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Flux `q_Lambda = rho_i L_w u_b h_r / (2 l_r Psi)` above which a pressurized sheet is unstable: Hewitt's
-(2011) critical flux in the laminar limit, as defined below Eq. (12) of Part 1 and in the reference
-implementation (`q_Lambda` in Thomas Gregov's `aguamenti.py`), whatever the sheet law. Enters the onset
-flux `q_on = min(q_h,sat, q_Lambda)` (Eq. 13), where it matters only for very slow sliding.
+Flux `q_Lambda` above which a pressurized sheet is unstable (Eq. C7 of Part 1): the positive root of
+`phi_2(q) q = rho_i L_w u_b h_r / (l_r Psi)`, with `phi_2` of the sheet law (`growth_factors`). In the
+laminar limit (`phi_2 = 2`) this is Hewitt's (2011) `rho_i L_w u_b h_r / (2 l_r Psi)`; for the
+turbulent law (`phi_2 = 1/4`) it is eight times that. Matches `q_Lambda` in Thomas Gregov's
+`aguamenti.py`. Enters the onset flux `q_on = min(q_h,sat, q_Lambda)` (Eq. 13), where it matters only
+for very slow sliding.
 """
-critical_flux(p::AguamentiParams, Psi, u_b) = p.rho_i * p.L_w * u_b * p.h_r / (2 * p.l_r * Psi)
+function critical_flux(p::AguamentiParams, Psi, u_b)
+    c = p.rho_i * p.L_w * u_b * p.h_r / (p.l_r * Psi)
+    c > 0 || return zero(c)
+    return critical_flux(p, p.sheet_law, c)
+end
+
+function critical_flux(p::AguamentiParams, ::LaminarTurbulentSheetLaw, c)
+    w = reynolds_factor(p)
+    # (2 + w q) q = c (1 + 2 w q)  <=>  w q^2 + (2 - 2 w c) q - c = 0; stable form of the positive root
+    b = 2 - 2 * w * c
+    disc = sqrt(b * b + 4 * w * c)
+    return b >= 0 ? 2c / (b + disc) : (disc - b) / (2w)
+end
+
+critical_flux(p::AguamentiParams, law::TurbulentSheetLaw, c) = c / growth_factors(p, law, c)[2]
 
 
 """

@@ -11,10 +11,10 @@
 const AGUAMENTI_NOT_GROUNDED = -1   # outside the grounded mask
 const AGUAMENTI_COLD         = 0    # cold base: no routed water, N = dry value (Eq. 25f)
 const AGUAMENTI_DRY          = 1    # temperate, the till absorbs all the available water: N = dry value
-const AGUAMENTI_UPLIFT       = 2    # no root, or min(p_i, N*, N_0) below the floor: N = eps_u p_i (Eq. 22a)
-const AGUAMENTI_PRESSURIZED  = 3    # 0 < N* < p_i
+const AGUAMENTI_UPLIFT       = 2    # no root, or N* <= N_f: N = min(N_f, p_i) (Eq. 19)
+const AGUAMENTI_PRESSURIZED  = 3    # N_f < N* < p_i
 const AGUAMENTI_FREE_SURFACE = 4    # N* >= p_i: partly filled cavities, N = p_i
-const AGUAMENTI_STRENGTH     = 5    # connected till, N* > N_0: N = N_0 = F_b c_0
+# Code 5 (till-strength cap N = F_b c_0) was retired with the v3 bounds (Eq. 19) and is no longer produced.
 
 
 # Bisection for the root of a monotone f on [lo, hi] in log space; `f(lo)` and `f(hi)` have opposite signs.
@@ -223,7 +223,7 @@ kappa (q_s + Q_s/l_s)`:
   and canal terms alone (`q_tot(N; chi = 0)`), which is strictly decreasing (Appendix D4).
 
 `developing` marks a channel that is growing (`q >= q_on`) and has not yet reached `chi_dev`. While
-channels develop from the uplift regime the cell stays at the uplift floor (`N* = 0`): v2 Sect. 3.4.1
+channels develop from the uplift regime the cell stays in the uplift regime (`N* = 0`, so `N = N_f`): v2 Sect. 3.4.1
 ("the grid cell is in the uplift regime until channels carry the excess"), Sect. 3.8 ("the ice is
 uplifted and channels develop, at the rate Lambda_0 ..., after which the grid cell lies on the
 channelized branch") and the captions of Figs. 7 and A1. This rule, rather than the Sect. 3.6
@@ -242,7 +242,7 @@ function flux_balance_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, 
     sn = N_sn === nothing ? nothing : (N_sn, q_sn)
     if p.channels && chi > 0 && kappa < 1 && q >= q_sn
         if developing && chi < p.chi_dev
-            # A channel still developing from the uplift regime keeps the cell at the uplift floor (Sect. 3.6)
+            # A channel still developing from the uplift regime keeps the cell in the uplift regime (N* = 0, Sect. 3.6)
             total_flux(p, p.N_lo, z, kappa, Psi, u_b, A, D_s) <= q && return z, true
             # From a pressurized sheet: the root with the current chi, but never above the developed channel's
             N_c = channelized_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i)
@@ -300,18 +300,18 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Far-field effective pressure and regime from the root `N*` of the flux balance, Eq. (22a):
-`N_inf = max(eps_u p_i, min(p_i, N*, N_0^kappa))`. Returns `(N_inf, regime)`.
+Far-field effective pressure and regime from the root `N*` of the flux balance, Eq. (19) of Part 1:
+`N_inf = min(p_i, max(N*, N_f))`, with `N* = 0` where the balance has no root. Three regimes: free
+surface (`N* >= p_i`, `N = p_i`), uplift (`N* <= N_f`, the floor `N_f` holds, capped at `p_i`) and
+pressurized (`N_f < N* < p_i`). Matches `far_field_pressure` in Thomas Gregov's `aguamenti.py`.
+Returns `(N_inf, regime)`.
 """
-function regime_pressure(p::AguamentiParams, N_star, p_i, N0)
-    floor_ = p.eps_u * p_i
-    N_inf = max(floor_, min(p_i, N_star, N0))
-    regime = if min(p_i, N_star, N0) <= floor_
-        AGUAMENTI_UPLIFT
-    elseif N0 < min(p_i, N_star)
-        AGUAMENTI_STRENGTH
-    elseif N_star >= p_i
+function regime_pressure(p::AguamentiParams, N_star, p_i)
+    N_inf = min(p_i, max(N_star, p.N_f))
+    regime = if N_star >= p_i
         AGUAMENTI_FREE_SURFACE
+    elseif N_star <= p.N_f
+        AGUAMENTI_UPLIFT
     else
         AGUAMENTI_PRESSURIZED
     end
