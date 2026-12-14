@@ -287,7 +287,7 @@ Till uptake of one cell over a step with [`ImplicitTillExchange`](@ref), solved 
 cell's own flux balance: the till relaxes towards the `N` of the water that remains in the cell after
 its uptake, so the uptake `u` [m/s] solves `u = demand(N(q(W - u dx dy)))`, where `q(out)` is the
 routing's psi-to-q conversion of the cell at the outflow `out` (see [`uptake_flux_coefficients`](@ref)), `N(q)` is the flux balance with its regimes
-and grounding-line correction (Eqs. 20-23) at the channel indicator `chi` the option of
+and grounding-line correction (Eqs. 17-20) at the channel indicator `chi` the option of
 [`AbstractUptakeChi`](@ref) selects (by default `chi^(j)`, the step's start), and `demand(N)` the
 step-averaged exchange of the till over the step ([`till_relax`](@ref), Eq. 28c). The channel indicator is held within the root: advanced at `q(W - u dx dy)` it would let a
 release open channels, raise `N` and release more, a second, spurious root. The right-hand side
@@ -359,6 +359,7 @@ function (tu::TillUptake)(i, j, W)
         u_b, A, D_s = r.abs_v_b[i, j], r.A_visc[i, j], ws.D_s[i, j]
         chi = tu.chi[i, j]
         N_t, h_t, k_t, h, b = ws.N_t[i, j], ws.h_t[i, j], ws.k_t[i, j], state.h[i, j], state.b[i, j]
+        marine = ws.marine[i, j]
         dH = tu.dH_dt === nothing ? z : tu.dH_dt[i, j]
     end
     q_on, q_sn, N_sn = ws.q_on[i, j], ws.q_sn[i, j], ws.N_sn[i, j]      # per solve, update_channel_thresholds!
@@ -370,7 +371,7 @@ function (tu::TillUptake)(i, j, W)
         q = min(max(hypot(ax + bx * out, ay + by * out), q_min), q_max)
         N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on, N_sn)
         N_inf, _ = regime_pressure(p, N_star, p_i)
-        return grounding_line_correction(p, N_inf, h, b)
+        return outlet_corrected_pressure(p, N_inf, h, b, marine)
     end
     coeffs = till_relax_coefficients(p, N_t, dt, h_t, k_t, p_i, dH)
     demand(u) = till_relax_to(p, coeffs, N_of(u))[2]
@@ -536,7 +537,7 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
         N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on,
                                                 N_sn = ws.N_sn[i, j])
         N_inf, regime = regime_pressure(p, N_star, p_i)
-        N = grounding_line_correction(p, N_inf, state.h[i, j], state.b[i, j])
+        N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j])
 
         ws.N_star[i, j] = N_star; ws.N_inf[i, j] = N_inf; ws.N_wet[i, j] = N
         ws.regime[i, j] = regime
@@ -716,6 +717,7 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
         update_till_storage!(model, grid, state, mode)
         tape = r.routing_tape
         tape.valid || record_routing_tape!(tape, r, grid, state)
+        marine_fraction!(model.marine, tape, state.mask, n_directions(r.routing_scheme), grid.Nx, grid.Ny)
         uptake = till_uptake(model.till_exchange, model, state, mode, area, grid.dx)
         replay_aguamenti_tape!(uptake, r.psi_out, model.mdot_t, model.dry, model.refreeze, model.freeze_deficit, r.mdot_total,
                                model.release_max, model.cold, state.mask, tape, grid.Nx, grid.Ny, grid.dx, grid.dy, p.rho_w)
@@ -827,6 +829,51 @@ function step!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::Hydro
         end
     end
     return nothing
+end
+
+
+"""
+$(TYPEDSIGNATURES)
+
+`marine[i, j]`: the fraction of grounded cell `(i, j)`'s routed water that leaves the ice at an `OCEAN`
+outlet, from the routing tape (0 off the grounded cells). A cell's own outflow leaves the ice in the
+fraction `1 - sum(w)` of its tape transfers; that share goes to its `LAND` and `OCEAN` neighbours among
+the routing scheme's `ndirs` directions, split by their number (a cell with no outlet neighbour is a sink
+and sends nothing out). The share it passes to grounded neighbours reaches the ocean as theirs does:
+the tape is replayed downstream first, `marine[src] += w * marine[dst]`.
+"""
+function marine_fraction!(marine, tape::RoutingTape, mask, ndirs, Nx, Ny)
+    T = eltype(marine)
+    fill!(marine, zero(T))
+    @inbounds for k in eachindex(tape.w)       # marine <- share to grounded neighbours
+        si = tape.src_i[k]
+        si == 0 && continue
+        marine[si, tape.src_j[k]] += tape.w[k]
+    end
+    @inbounds for j in 1:Ny, i in 1:Nx
+        if mask[i, j] != GROUNDED
+            marine[i, j] = zero(T)
+            continue
+        end
+        n_ocean = n_outlet = 0
+        for d in 1:ndirs
+            di, dj = ROUTE_OFFSETS[d]
+            ni, nj = i + di, j + dj
+            in_domain(ni, nj, Nx, Ny) || continue
+            m = mask[ni, nj]
+            m == OCEAN && (n_ocean += 1)
+            (m == OCEAN || m == LAND) && (n_outlet += 1)
+        end
+        out = clamp(one(T) - marine[i, j], zero(T), one(T))
+        marine[i, j] = n_outlet > 0 ? out * n_ocean / n_outlet : zero(T)
+    end
+    @inbounds for k in reverse(eachindex(tape.w))   # downstream first: a dst is final before it is read
+        si = tape.src_i[k]
+        si == 0 && continue
+        marine[si, tape.src_j[k]] += tape.w[k] * marine[tape.dst_i[k], tape.dst_j[k]]
+    end
+    @. marine = clamp(marine, zero(T), one(T))
+    return marine
 end
 
 

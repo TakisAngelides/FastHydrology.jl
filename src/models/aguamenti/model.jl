@@ -249,8 +249,9 @@ struct AguamentiWorkspace{A}
     q_in     ::A  # routed flux before dry cells are set to 0: the flux the flux balance, the till target and the dissipation see [m2/s]
     chi_start::A  # channel indicator when the solve starts, chi^(j): advanced from it in every sweep of a step (Eq. 21), the history the steady state's hysteresis keeps
     N_star   ::A  # root of the flux balance on the active branch (0: no root) [Pa]
-    N_inf    ::A  # far-field effective pressure, Eq. (22a) [Pa]
-    N_wet    ::A  # flux-balance effective pressure with the grounding-line correction, Eq. (23) [Pa]
+    N_inf    ::A  # far-field effective pressure, Eqs. (18-19) [Pa]
+    N_wet    ::A  # flux-balance effective pressure with the grounding-line correction, Eq. (20), on the water that drains to the ocean [Pa]
+    marine   ::A  # fraction of the cell's routed water that leaves the ice at an OCEAN outlet (marine_fraction!) [-]
     regime   ::A  # regime code (AGUAMENTI_* constants)
     q_on     ::A  # onset flux of channelization, Eq. (15) [m2/s]
     q_sn     ::A  # saddle-node flux [m2/s]
@@ -317,7 +318,7 @@ problem of Eqs. (25a)-(25f):
    functions of `N` (elements.jl).
 4. **Till reservoir** (Sect. 3.5): the prognostic till effective stress `N_t` (Eqs. 18-19, till.jl).
 5. **Flux balance** (Sect. 3.6): `q_tot(N) = q` (Eq. 20) on the active branch, the regimes of
-   Eq. (22), the grounding-line correction of Eq. (23), and the channel indicator `chi` (Eq. 21)
+   Eq. (22), the grounding-line correction of Eq. (20) (on the water that drains to the ocean), and the channel indicator `chi` (Eq. 21)
    (flux_balance.jl).
 
 `state.N` is the effective pressure passed to the friction law, `N_slide` of Eq. (24b): `N` in wet

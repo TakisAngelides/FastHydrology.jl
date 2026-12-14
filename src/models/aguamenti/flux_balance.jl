@@ -322,14 +322,29 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Grounding-line boundary layer, Eq. (23): `N = erf(sqrt(pi)/2 phi0 / N_inf) N_inf`, with `phi0` taken
+Grounding-line boundary layer, Eq. (20): `N = erf(sqrt(pi)/2 phi0 / N_inf) N_inf`, with `phi0` taken
 relative to sea level (`rho_i g H + rho_sw g B`, which vanishes at flotation), as in
-[`KazmierczakHydroModel`](@ref).
+[`KazmierczakHydroModel`](@ref). It brings `N` to 0 where the water meets the ocean at flotation. The
+solve applies it only to the water that drains to an `OCEAN` outlet ([`outlet_corrected_pressure`](@ref)):
+at a `LAND` outlet the water leaves at atmospheric pressure, `N = p_i`, which Eq. (19) already gives.
 """
 function grounding_line_correction(p::AguamentiParams, N_inf, h, b)
     N_inf > 0 || return zero(N_inf)
     phi0_sl = p.rho_i * p.g * h + p.rho_sw * p.g * b
     return max(zero(N_inf), erf(sqrt(oftype(N_inf, pi)) * phi0_sl / (2 * N_inf)) * N_inf)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+`N` of a cell whose routed water reaches the ocean in fraction `marine` (the rest leaves on land):
+`marine * grounding_line_correction(N_inf) + (1 - marine) * N_inf`. A cell that drains all to the ocean
+gets Eq. (20); one that drains all to land keeps `N_inf`, as the paper prescribes for land-terminating
+ice. The blend keeps `N` continuous where the drainage divide between the two outlets moves.
+"""
+function outlet_corrected_pressure(p::AguamentiParams, N_inf, h, b, marine)
+    marine > 0 || return N_inf
+    return marine * grounding_line_correction(p, N_inf, h, b) + (1 - marine) * N_inf
 end
 
 

@@ -6,6 +6,7 @@ using FastHydrology: AguamentiParams, sheet_flux, film_flux, sheet_saturation_fl
     till_void_ratio, till_stress, till_bounds, till_consolidation_time, till_relax, till_from_exchange,
     AGUAMENTI_UPLIFT, AGUAMENTI_PRESSURIZED, AGUAMENTI_FREE_SURFACE, AGUAMENTI_DRY,
     AGUAMENTI_COLD, AGUAMENTI_NOT_GROUNDED
+using FastHydrology: GROUNDED, LAND, OCEAN
 using Test
 
 const YR = 365.25 * 86400
@@ -1309,5 +1310,31 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test all(isfinite, state.N)
         step!(m, grid, state, Float32(YR))
         @test all(isfinite, m.N_t)
+    end
+
+    @testset "Eq. (20) only on the water that drains to the ocean" begin
+        grid, state = aguamenti_margin()
+        gr = findall(==(GROUNDED), state.mask)
+        # all of it reaches the ocean: Eq. (20) everywhere
+        m = aguamenti_model(grid; kappa = 0.0, max_iters = 50)
+        update_steady_state!(m, grid, state)
+        @test all(m.marine[I] ≈ 1 for I in gr)
+        @test all(m.N_wet[I] ≈ grounding_line_correction(m.params, m.N_inf[I], state.h[I], state.b[I]) for I in gr)
+        # the same ice ending on land: N = N_inf (Eq. 19 already gives N <= p_i)
+        mask = copy(state.mask); mask[end, :] .= LAND
+        sl = HydroState(grid, HydroMask(mask), state.h, state.b)
+        ml = aguamenti_model(grid; kappa = 0.0, max_iters = 50)
+        update_steady_state!(ml, grid, sl)
+        @test all(iszero, ml.marine)
+        @test all(ml.N_wet[I] == ml.N_inf[I] for I in gr)
+        @test all(isfinite, sl.N)
+        # half the front on land: fractions in [0, 1], both outlets reached
+        mask = copy(state.mask); mask[end, 1:3] .= LAND
+        sh = HydroState(grid, HydroMask(mask), state.h, state.b)
+        mh = aguamenti_model(grid; kappa = 0.0, max_iters = 50)
+        update_steady_state!(mh, grid, sh)
+        f = mh.marine[gr]
+        @test all(0 .<= f .<= 1) && any(f .> 0.5) && any(f .< 0.5)
+        @test all(mh.N_inf[I] >= mh.N_wet[I] - 1e-6 for I in gr)
     end
 end
