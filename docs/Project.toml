@@ -12,7 +12,7 @@ Shakti = "d638fb90-b6c0-422d-b96d-ad6c4615b4d0"
 
 [sources]
 FastHydrology = {path = ".."}
-Shakti = {url = "https://github.com/TakisAngelides/Shakti.jl"}
+Shakti = {rev = "main", url = "https://github.com/TakisAngelides/Shakti.jl"}
 
 [compat]
 CairoMakie = "0.15.13"
@@ -23,4 +23,4 @@ FileIO = "1.18.0"
 Literate = "2.21.0"
 LiveServer = "1.5.0"
 NCDatasets = "0.14.15"
-Shakti = "0.2"
+Shakti = "1"

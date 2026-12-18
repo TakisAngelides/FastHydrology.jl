@@ -18,8 +18,8 @@ order, as the standalone `update_Q!`/`update_S_inf!`/`update_H!`/`update_Po!`/`u
 broadcasts below (kept for direct use and tests), so the grounded values are bit-identical to calling
 those in sequence.
 
-The erf argument is `rho_i*g*h + rho_sw*g*b` (`model.rho_sw`, default 1028; `rho_sw = rho_w` gives the paper's Eq. 7), not `model.phi0`: the paper's
-`phi0` uses freshwater density, so at flotation (`rho_i*h = -rho_sw*b`) it equals `(rho_sw - rho_w)*g*|b|`
+The erf argument is `rho_i*g*h + rho_sw*g*(b - z_sl)` (`state.z_sl` the sea level; `model.rho_sw`, default 1028; `rho_sw = rho_w` gives the paper's Eq. 7), not `model.phi0`: the paper's
+`phi0` uses freshwater density, so at flotation (`rho_i*h = rho_sw*(z_sl - b)`) it equals `(rho_sw - rho_w)*g*|b|`
 instead of 0, and N would not reach 0 at the grounding line (K24 Eq. 5c). Routing, gradients and dissipation
 keep `phi0`. Fusing them also avoids 8 separate full-grid passes, which mattered because this
 runs every sweep of the `(q, N)` coupling loop.
@@ -40,7 +40,7 @@ function update_N!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state:
     update_N_grounded_kernel!(
         (N = state.N, Q = model.Q, S_inf = model.S_inf, H_hard = model.H_hard, H_soft = model.H_soft, H = model.H,
          Po = model.Po, N_inf = model.N_inf, q = model.q, abs_grad_phi0 = model.abs_grad_phi0, kappa = model.kappa,
-         abs_v_b = model.abs_v_b, A_visc = model.A_visc, h = state.h, b = state.b, mask = state.mask),
+         abs_v_b = model.abs_v_b, A_visc = model.A_visc, h = state.h, b = state.b, z_sl = state.z_sl, mask = state.mask),
         (Nx = grid.Nx, Ny = grid.Ny, l_c = model.l_c, K_fac = K_fac, grad_exp = grad_exp, Q_exp = Q_exp, H_0 = model.H_0,
          F_till = model.F_till, Q_c = Q_c, rho_i = model.rho_i, g = model.g, L_w = model.L_w, h_b = model.h_b,
          sliding_coeff = sliding_coeff, melt_coeff = melt_coeff, denom_const = denom_const, inv_n = inv_n,
@@ -106,7 +106,7 @@ function update_N_grounded_kernel!(fields::NamedTuple, p::NamedTuple)
 end
 
 function update_N_grounded_column!(j, fields::NamedTuple, p::NamedTuple)
-    (; N, Q, S_inf, H_hard, H_soft, H, Po, N_inf, q, abs_grad_phi0, kappa, abs_v_b, A_visc, h, b, mask) = fields
+    (; N, Q, S_inf, H_hard, H_soft, H, Po, N_inf, q, abs_grad_phi0, kappa, abs_v_b, A_visc, h, b, z_sl, mask) = fields
     (; Nx, l_c, K_fac, grad_exp, Q_exp, H_0, F_till, Q_c, rho_i, g, L_w, h_b,
        sliding_coeff, melt_coeff, denom_const, inv_n, N_min, sqrt_pi, rho_sw) = p
     z = zero(eltype(N))
@@ -154,8 +154,8 @@ function update_N_grounded_column!(j, fields::NamedTuple, p::NamedTuple)
         end
 
         # N, with N_inf == 0 resolved to N = 0 (see the standalone version's comment). The erf argument
-        # uses the seawater density for the b term, so it vanishes at flotation (N = 0 at the GL, K24 Eq. 5c)
-        phi0_N = rho_i * g * h[i, j] + rho_sw * g * b[i, j]
+        # uses the seawater density for the b term, taken from sea level, so it vanishes at flotation (N = 0 at the GL, K24 Eq. 5c)
+        phi0_N = rho_i * g * h[i, j] + rho_sw * g * (b[i, j] - z_sl[i, j])
         N_ij = Ninf_ij == 0.0 ? z : max(z, erf(sqrt_pi * phi0_N / (2 * Ninf_ij)) * Ninf_ij)
 
         Q[i, j] = Q_ij; S_inf[i, j] = S_ij; H_hard[i, j] = Hh; H_soft[i, j] = Hs; H[i, j] = H_ij

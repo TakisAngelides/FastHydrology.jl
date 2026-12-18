@@ -323,15 +323,15 @@ end
 $(TYPEDSIGNATURES)
 
 Grounding-line boundary layer, Eq. (20): `N = erf(sqrt(pi)/2 phi0 / N_inf) N_inf`, with `phi0` taken
-relative to sea level (`rho_i g H + rho_sw g B`, which vanishes at flotation), as in
+relative to sea level (`rho_i g H + rho_sw g (B - z_sl)`, which vanishes at flotation; `z_sl` the sea level, default 0), as in
 [`KazmierczakHydroModel`](@ref). It brings `N` to 0 where the water meets the ocean at flotation. The
 solve applies it only to the water that drains to an `OCEAN` outlet ([`outlet_corrected_pressure`](@ref)):
 at a `LAND` outlet the water leaves at atmospheric pressure, and `N` is only limited by the potential
 of that outlet (`land_outlet`).
 """
-function grounding_line_correction(p::AguamentiParams, N_inf, h, b)
+function grounding_line_correction(p::AguamentiParams, N_inf, h, b, z_sl = zero(b))
     N_inf > 0 || return zero(N_inf)
-    phi0_sl = p.rho_i * p.g * h + p.rho_sw * p.g * b
+    phi0_sl = p.rho_i * p.g * h + p.rho_sw * p.g * (b - z_sl)
     return max(zero(N_inf), erf(sqrt(oftype(N_inf, pi)) * phi0_sl / (2 * N_inf)) * N_inf)
 end
 
@@ -346,10 +346,10 @@ with `phi0 = rho_i g H + rho_w g B`: the water cannot drain to an outlet whose p
 higher than its own. Where the bed downstream is no higher than the cell's, `phi0 - phi_land >= p_i >= N_inf`
 and the limit is inactive, so both give `N_inf`. The blend keeps `N` continuous where the drainage divide between the outlets moves.
 """
-function outlet_corrected_pressure(p::AguamentiParams, N_inf, h, b, marine, phi_land)
+function outlet_corrected_pressure(p::AguamentiParams, N_inf, h, b, marine, phi_land, z_sl = zero(b))
     N_land = p.land_outlet ? land_outlet_pressure(p, N_inf, h, b, phi_land) : N_inf
     marine > 0 || return N_land
-    return marine * grounding_line_correction(p, N_inf, h, b) + (1 - marine) * N_land
+    return marine * grounding_line_correction(p, N_inf, h, b, z_sl) + (1 - marine) * N_land
 end
 
 """

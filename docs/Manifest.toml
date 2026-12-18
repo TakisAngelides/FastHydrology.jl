@@ -2,7 +2,7 @@
 
 julia_version = "1.13.0"
 manifest_format = "2.1"
-project_hash = "c5bd051f44d2cfda3d3b9584cb1877f53e76b816"
+project_hash = "886194893f360fdf280a4e0efc442e86ece8c349"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -1467,6 +1467,13 @@ deps = ["StyledStrings"]
 uuid = "ac6e5ff7-fb65-4e79-a425-ec3bc9c03011"
 version = "1.12.0"
 
+[[deps.KLU]]
+deps = ["LinearAlgebra", "SparseArrays", "SuiteSparse_jll"]
+git-tree-sha1 = "a9fcefa671e1bae3226ae36f55cf65e62e1ae91b"
+registries = "General"
+uuid = "ef3ab10e-7fda-4108-b977-705223b18434"
+version = "0.6.1"
+
 [[deps.KernelAbstractions]]
 deps = ["Adapt", "Atomix", "InteractiveUtils", "MacroTools", "PrecompileTools", "Requires", "StaticArrays", "UUIDs"]
 git-tree-sha1 = "e51d16f9dcff134c4ecf79e7cfa764c59d2d648e"
@@ -2652,12 +2659,12 @@ uuid = "65257c39-d410-5151-9873-9b3e5be5013e"
 version = "0.5.1"
 
 [[deps.Shakti]]
-deps = ["AlgebraicMultigrid", "CSV", "CUDA", "CUDSS", "DocStringExtensions", "FileIO", "HDF5", "JLD2", "KernelAbstractions", "Krylov", "LinearAlgebra", "MAT", "Metal", "Metis", "NetCDF", "ParallelStencil", "Preferences", "SparseArrays", "Statistics"]
-git-tree-sha1 = "f3e57b0c1dcf4d2c59a51a53296fc5c0c5abcf0d"
+deps = ["AlgebraicMultigrid", "CSV", "CUDA", "CUDSS", "DocStringExtensions", "FileIO", "HDF5", "JLD2", "KLU", "KernelAbstractions", "Krylov", "LinearAlgebra", "MAT", "Metal", "Metis", "NetCDF", "ParallelStencil", "Preferences", "SparseArrays", "Statistics"]
+git-tree-sha1 = "fa17aa54c5f0d87bc42dd62a620ba1fa2b710a23"
 repo-rev = "main"
 repo-url = "https://github.com/TakisAngelides/Shakti.jl"
 uuid = "d638fb90-b6c0-422d-b96d-ad6c4615b4d0"
-version = "0.2.0"
+version = "1.0.0"
 weakdeps = ["CairoMakie"]
 
     [deps.Shakti.extensions]

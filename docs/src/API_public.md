@@ -166,7 +166,7 @@ StaggeredFriction
 
 [`AbstractHydroState`](@ref) holds the fields that are common to every model, independent of which
 hydrology parameterization is in use: the inputs (hydrology mask, ice thickness, bedrock
-elevation) and the outputs every model must produce (effective pressure `N` and water layer
+elevation, sea level `z_sl`, 0 unless given) and the outputs every model must produce (effective pressure `N` and water layer
 thickness `W`). [`HydroState`](@ref) is the (currently only) concrete implementation.
 
 ```@docs

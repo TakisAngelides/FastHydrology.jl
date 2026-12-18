@@ -82,6 +82,7 @@ returns `(step, time)` so the caller's own loop knows where to resume. Generic o
 function load_checkpoint!(state::AbstractHydroState, path::String)
     step, time = NCDataset(path, "r") do ds
         for name in fieldnames(typeof(state))
+            name === :z_sl && !haskey(ds, "z_sl") && continue  # a checkpoint from before the sea-level field keeps the state's
             _copy_into!(getfield(state, name), Array{Float64}(ds[String(name)][:, :]))
         end
         return ds.attrib["step"], ds.attrib["time"]
