@@ -540,9 +540,9 @@ to the cell outside (the whole overburden next to `h = b = 0` padding) and sprea
 inward, creating the same spurious divides. Cells outside `w` within reach of the kernel get the
 weighted average; farther ones keep the unsmoothed components.
 """
-function update_smoothed_potential_gradients!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState)
+function update_smoothed_potential_gradients!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState; smooth::Bool = true)
 
-    if model.longcoupwater == 0.0
+    if !smooth || model.longcoupwater == 0.0
         model.minus_grad_phi0_sx .= model.minus_grad_phi0_x
         model.minus_grad_phi0_sy .= model.minus_grad_phi0_y
         update_unsmoothed_gradient_magnitude!(model, grid, model.gradient_discretization)

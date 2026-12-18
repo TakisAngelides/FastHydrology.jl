@@ -163,20 +163,22 @@ Build the routing potential and flow directions for `model.routing_scheme`, call
   of the ice.
 
 `abs_grad_phi0` (used by N and the dissipation melt) is always the gradient of the true potential.
+`smooth = false` skips the smoothing for this build (as `coupling_length_kamb86 = 0`); Aguamenti uses
+it where the coupling length is shorter than a grid cell.
 Both magnitudes (and `abs_grad_phi0_s` wherever it is unsmoothed) use `model.gradient_discretization`'s stencil.
 """
-function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, scheme::Union{GDSWarner, GDSTarboton})
+function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, scheme::Union{GDSWarner, GDSTarboton}; smooth::Bool = true)
     potential_filling!(model, grid, state)
     update_potential_gradients!(model, grid)
-    update_smoothed_potential_gradients!(model, grid, state)
+    update_smoothed_potential_gradients!(model, grid, state; smooth)
     if !(scheme isa GDSWarner) || needs_face_fluxes(model)
         compute_routing_weights!(model, grid, state)
     end
     return nothing
 end
 
-function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, ::Union{Warner, Quinn, Tarboton, ModifiedTarboton})
-    if model.longcoupwater == 0.0
+function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, ::Union{Warner, Quinn, Tarboton, ModifiedTarboton}; smooth::Bool = true)
+    if !smooth || model.longcoupwater == 0.0
         model.phi0_filled .= model.phi0
     else
         kernel = coupling_kernel(model, grid, max(masked_mean(grid, state.h, state.mask), 10.0))

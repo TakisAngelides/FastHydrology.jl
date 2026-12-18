@@ -37,6 +37,11 @@ aguamenti_model(grid; kappa = 0.0, u_b = 100.0, G = 0.1, kwargs...) =
     AguamentiHydroModel(grid, fill(kappa, grid.Nx, grid.Ny), fill(u_b / YR, grid.Nx, grid.Ny),
                         fill(2.4e-24, grid.Nx, grid.Ny), fill(G, grid.Nx, grid.Ny), zeros(grid.Nx, grid.Ny); kwargs...)
 
+# Without K24's smoothing: for the tests of single mechanisms on hand-built margins (dissipation rule,
+# weighted routing, till exchange), whose set-ups were chosen for the unsmoothed routing. The default
+# (smoothing 10) is tested in "K24 smoothing: 10 by default, ...".
+aguamenti_model0(grid; kwargs...) = aguamenti_model(grid; coupling_length_kamb86 = 0.0, kwargs...)
+
 # The same parameters with some fields changed (no model needed).
 aguamenti_remake(p; kw...) = typeof(p)((haskey(kw, f) ? kw[f] : getfield(p, f) for f in fieldnames(typeof(p)))...)
 
@@ -476,13 +481,13 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
     end
 
     @testset "dissipation rule: the flux of the dissipation melt held within a solve" begin
-        @test aguamenti_model(aguamenti_margin()[1]).dissipation_rule isa HeldDissipation
+        @test aguamenti_model0(aguamenti_margin()[1]).dissipation_rule isa HeldDissipation
         @test HeldDissipation().after == 10
         @test_throws ArgumentError HeldDissipation(; after = 1)
         # a solve that converges before `after` sweeps is the same with either rule
         g2, s_free = aguamenti_margin(); _, s_held = aguamenti_margin()
-        mf = aguamenti_model(g2; G = 20.0, dissipation_rule = FreeDissipation())
-        mh = aguamenti_model(g2; G = 20.0)
+        mf = aguamenti_model0(g2; G = 20.0, dissipation_rule = FreeDissipation())
+        mh = aguamenti_model0(g2; G = 20.0)
         for dt in (1.0, 5YR, 5YR)
             step!(mf, g2, s_free, dt); step!(mh, g2, s_held, dt)
             @test mf.info.converged && mh.info.converged && mh.info.iters < 10
@@ -493,8 +498,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         # moving with the free rule; the default holds the dissipation flux at sweep 10 and converges
         for kap in (0.5,)
             gf, sf = aguamenti_margin(; bump = 50.0); gh, sh = aguamenti_margin(; bump = 50.0)
-            mf1 = aguamenti_model(gf; kappa = kap, G = 5.0, dissipation_rule = FreeDissipation())
-            mh1 = aguamenti_model(gh; kappa = kap, G = 5.0)
+            mf1 = aguamenti_model0(gf; kappa = kap, G = 5.0, dissipation_rule = FreeDissipation())
+            mh1 = aguamenti_model0(gh; kappa = kap, G = 5.0)
             step!(mf1, gf, sf, 1.0); step!(mh1, gh, sh, 1.0)
             @test !mf1.info.converged && mf1.info.iters == mf1.max_iters
             @test mh1.info.converged && mh1.info.iters <= HeldDissipation().after + 1
@@ -503,7 +508,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         end
         # held from sweep 2: the dissipation melt is that of the held flux, and the gap is reported
         g3, s3 = aguamenti_margin()
-        m2 = aguamenti_model(g3; G = 20.0, dissipation_rule = HeldDissipation(; after = 2))
+        m2 = aguamenti_model0(g3; G = 20.0, dissipation_rule = HeldDissipation(; after = 2))
         for dt in (1.0, 5YR)
             step!(m2, g3, s3, dt)
             @test m2.info.converged
@@ -627,14 +632,14 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
 
     @testset "weighted routing (Eq. 26)" begin
         FH = FastHydrology
-        @test aguamenti_model(grid1).routing_potential isa GeometricRouting
+        @test aguamenti_model0(grid1).routing_potential isa GeometricRouting
         @test WeightedRouting().gamma0 == 0.5 && WeightedRouting(0.2) == WeightedRouting(; gamma0 = 0.2)
         @test_throws ArgumentError WeightedRouting(-0.1)
         # gamma0 = 0 is GeometricRouting
         grid, sa = aguamenti_margin(bump = 20.0)
         _, sb = aguamenti_margin(bump = 20.0)
-        mg = aguamenti_model(grid; kappa = 0.3, G = 20.0)
-        mw = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.0))
+        mg = aguamenti_model0(grid; kappa = 0.3, G = 20.0)
+        mw = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.0))
         for _ in 1:3
             step!(mg, grid, sa, 2YR)
             step!(mw, grid, sb, 2YR)
@@ -642,7 +647,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test sa.N == sb.N && mg.q == mw.q && mg.chi == mw.chi
         @test mw.info.routing_builds == 1 && mw.info.G_gamma == 0 && mw.info.clipped == 0
         # A step builds the graph once, from chi^(j) and N^(j-1); steady solves rebuild it every sweep
-        m = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(), max_iters = 200)
+        m = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(), max_iters = 200)
         # (here channels form in uplift and the graph cycles: it is held after max_iters ÷ 2 sweeps, the
         # fluxes and N then settle on the held graph, but the routing has not, so the solve reports that it
         # did not converge: res_route = 0.34 > rtol, against res_q, res_N ~ 1.6e-7)
@@ -655,11 +660,11 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test WeightedRouting().route_rtol == 0 && WeightedRouting(; route_rtol = 0.5) == WeightedRouting(0.5, 0.5)
         @test_throws ArgumentError WeightedRouting(0.5, -0.1)
         _, st = aguamenti_margin(bump = 20.0)
-        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.5), max_iters = 200)
+        mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.5), max_iters = 200)
         @test FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
         @test mt.info.converged && mt.info.res_route <= 0.5
         _, st = aguamenti_margin(bump = 20.0)
-        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.01), max_iters = 200)
+        mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.01), max_iters = 200)
         @test !FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
         # route_qmin: res_route only over cells with q_in > route_qmin (default 0: every grounded cell)
         @test WeightedRouting().route_qmin == 0 && WeightedRouting(; route_qmin = 1e-6) == WeightedRouting(0.5, 0.0, 1e-6)
@@ -673,12 +678,12 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
               FH.routing_residual(m, WeightedRouting(), grid, sb, FH.SteadyMode(), Ns)
         # a threshold above every flux leaves no cell: the held graph counts as settled
         _, st = aguamenti_margin(bump = 20.0)
-        mt = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.0, 1e3), max_iters = 200)
+        mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.0, 1e3), max_iters = 200)
         @test FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
         @test mt.info.converged && mt.info.res_route == 0
         # with a weaker feedback the graph settles on the N it produces
         _, sc = aguamenti_margin(bump = 20.0)
-        mc = aguamenti_model(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(), max_iters = 100)
+        mc = aguamenti_model0(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(), max_iters = 100)
         @test FH.solve_aguamenti!(mc, grid, sc, FH.SteadyMode())
         @test mc.info.converged && mc.info.routing_builds == mc.info.iters
         @test mc.routing_relaxation * mc.info.res_route <= mc.rtol
@@ -687,8 +692,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         # routed flux differs from the geometric one (by most of max q on this bumpy margin)
         _, sg = aguamenti_margin(bump = 20.0)
         _, sw = aguamenti_margin(bump = 20.0)
-        mg2 = aguamenti_model(grid; kappa = 0.3, G = 20.0)
-        mw2 = aguamenti_model(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5))
+        mg2 = aguamenti_model0(grid; kappa = 0.3, G = 20.0)
+        mw2 = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5))
         for k in 1:3
             step!(mg2, grid, sg, 2YR)
             step!(mw2, grid, sw, 2YR)
@@ -878,7 +883,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             kappa = [j <= 4 ? 0.0 : (j <= 6 ? 0.4 : 1.0) for i in 1:Nx, j in 1:Ny]
             G = [j <= 4 ? 12.0 : 0.4 for i in 1:Nx, j in 1:Ny]
             mc = AguamentiHydroModel(grid, kappa, fill(100 / YR, Nx, Ny), fill(2.4e-24, Nx, Ny), G, zeros(Nx, Ny);
-                                     k_t = 1e-15, N_t0 = 1.2e6, till_exchange = ImplicitTillExchange(; chi = chiopt))
+                                     k_t = 1e-15, N_t0 = 1.2e6, coupling_length_kamb86 = 0.0, till_exchange = ImplicitTillExchange(; chi = chiopt))
             for _ in 1:4
                 Nt0, chi0 = copy(mc.N_t), copy(mc.chi)
                 step!(mc, grid, state, 0.25YR)
@@ -1336,6 +1341,28 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         f = mh.marine[gr]
         @test all(0 .<= f .<= 1) && any(f .> 0.5) && any(f .< 0.5)
         @test all(mh.N_inf[I] >= mh.N_wet[I] - 1e-6 for I in gr)
+    end
+
+    @testset "K24 smoothing: 10 by default, off where the grid cannot resolve it" begin
+        grid, state = aguamenti_margin()                      # dx = 5 km, mean thickness ~1.4 km: 10 H = 14 km, resolved
+        m = aguamenti_model(grid)
+        @test m.routing.longcoupwater == 5.0                  # coupling_length_kamb86 = 10 by default
+        @test FastHydrology.smoothing_resolved(m.routing, grid, state)
+        m0 = aguamenti_model(grid; coupling_length_kamb86 = 0.0)
+        @test !FastHydrology.smoothing_resolved(m0.routing, grid, state)
+        s1 = deepcopy(state); s0 = deepcopy(state)
+        update_steady_state!(m, grid, s1); update_steady_state!(m0, grid, s0)
+        @test m.routing.phi0_filled != m0.routing.phi0_filled  # the smoothing acts on the routing potential
+        @test all(isfinite, s1.N)
+        # the same margin on 50 km cells: 10 H = 14 km is shorter than a cell, so the default equals no smoothing
+        Nx, Ny = 12, 6
+        gc = ArrayHydroGrid(Nx, Ny, (0.0, Nx * 50e3), (0.0, Ny * 50e3))
+        sc = HydroState(gc, HydroMask(copy(state.mask)), copy(state.h), copy(state.b))
+        mc = aguamenti_model(gc); mc0 = aguamenti_model(gc; coupling_length_kamb86 = 0.0)
+        @test !FastHydrology.smoothing_resolved(mc.routing, gc, sc)
+        a = deepcopy(sc); b = deepcopy(sc)
+        update_steady_state!(mc, gc, a); update_steady_state!(mc0, gc, b)
+        @test a.N == b.N && mc.q_in == mc0.q_in
     end
 
     @testset "land_outlet: the land water stays above its outlet" begin

@@ -26,13 +26,23 @@ where `corr === nothing`): the geometric potential (`GeometricRouting`), `phi0 -
 gradient of the true `phi0` afterwards (the elements use `Psi`, A2), and the correction factor from
 `psi_out` to `q` and the routing tape are refreshed. Counts the build in `model.info.routing_builds`.
 """
+# Kamb & Echelmeyer's rule (`coupling_length_kamb86` docstring of KazmierczakHydroModel): the smoothing
+# acts only if its effective length, coupling_length_kamb86 x mean grounded ice thickness, is at least one
+# grid cell; on a coarser grid it cannot be resolved and is switched off. The effective length is
+# 2 longcoupwater h_mean (see update_smoothed_potential_gradients!).
+function smoothing_resolved(r, grid::AbstractHydroGrid, state::HydroState)
+    r.longcoupwater == 0 && return false
+    h_mean = max(masked_mean(grid, state.h, state.mask), 10.0)
+    return 2 * r.longcoupwater * h_mean >= min(grid.dx, grid.dy)
+end
+
 function prepare_aguamenti_routing!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::HydroState, corr)
     r = model.routing
     if corr !== nothing
         model.phi0_true .= r.phi0
         @. r.phi0 = ifelse(state.mask == GROUNDED, r.phi0 - corr, r.phi0)
     end
-    prepare_routing!(r, grid, state, r.routing_scheme)
+    prepare_routing!(r, grid, state, r.routing_scheme; smooth = smoothing_resolved(r, grid, state))
     if corr !== nothing
         r.phi0 .= model.phi0_true
         update_true_gradient_magnitude!(r, grid, r.gradient_discretization)

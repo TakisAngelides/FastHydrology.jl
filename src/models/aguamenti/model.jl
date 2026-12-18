@@ -413,8 +413,11 @@ independent of `N` the two are the same.
 
 `routing_potential = GeometricRouting()` (or [`WeightedRouting`](@ref)`(; gamma0 = 0.5, route_rtol = 0, route_qmin = 0)` for Eq. (26),
 or `HydraulicRouting()`, see [`AbstractRoutingPotential`](@ref)),
-`sliding_law = NoFrictionSlidingLaw()`, `routing_scheme = Warner()`, `coupling_length_kamb86 = 0.0`
-(the stress-gradient smoothing of K24, off by default), `dissipation_melt = true`, and
+`sliding_law = NoFrictionSlidingLaw()`, `routing_scheme = Warner()`, `coupling_length_kamb86 = 10.0`
+(the stress-gradient smoothing of K24 over 10 mean grounded ice thicknesses, the upper end of Kamb &
+Echelmeyer's 1986 range for ice sheets; switched off automatically wherever that length is shorter than
+a grid cell, and 0 turns it off; with `Warner` it smooths the potential the water is routed on, not the
+gradient the elements use), `dissipation_melt = true`, and
 `routing_options = (;)`, further routing keywords of [`KazmierczakHydroModel`](@ref): `fill_algorithm`,
 `fill_iters`, `q_conversion`, `gradient_discretization`, `potential_weight`, `friction_discretization`,
 `dissipation_discretization`, `q_min`, `q_max` (any other key is an error: the
@@ -491,7 +494,7 @@ function AguamentiHydroModel(
     # Routing
     routing_potential::AbstractRoutingPotential = GeometricRouting(), till_exchange::AbstractTillExchange = ImplicitTillExchange(),
     dissipation_rule::AbstractDissipationRule = HeldDissipation(),
-    sliding_law = NoFrictionSlidingLaw(), routing_scheme = Warner(), coupling_length_kamb86 = 0.0,
+    sliding_law = NoFrictionSlidingLaw(), routing_scheme = Warner(), coupling_length_kamb86 = 10.0,
     dissipation_melt = true, routing_options::NamedTuple = (;),
 )
     expected_size = (grid.Nx, grid.Ny)
