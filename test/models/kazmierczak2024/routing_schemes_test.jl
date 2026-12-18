@@ -56,6 +56,37 @@
         @test all(>=(0), model.psi_out)
     end
 
+    # Regression: q = psi_out / corfac blew up (to ~1e150 on the 8 km Antarctic grid) where the centred
+    # gradient of the filled potential is exactly zero while the routing still sends water on (inside a
+    # filled flat, where the fill leaves only tiny steps and both neighbours on each axis are equal; or a
+    # grounded cell with no grounded neighbour). With dissipation melt the huge q fed back into psi_out
+    # every sweep. corfac now falls back to the width of one cell face there, and is unchanged elsewhere.
+    @testset "corfac falls back to one cell face where the gradient vanishes" begin
+        g2 = ArrayHydroGrid(20, 10, (0.0, 20 * 1e3), (0.0, 10 * 500.0))      # dx = 1000, dy = 500
+        zz = zeros(20, 10)
+        model = KazmierczakHydroModel(g2, zz, zz, zz .+ 1e-24, zz .+ 0.05, zz; routing_scheme = Tarboton(),
+                                      coupling_length_kamb86 = 0.0, dissipation_melt = false)
+        model.minus_grad_phi0_sx .= [sin(0.7i + 0.3j) for i in 1:20, j in 1:10]
+        model.minus_grad_phi0_sy .= [cos(0.5i - 0.2j) for i in 1:20, j in 1:10]
+        FastHydrology.update_corfac!(model, g2)
+        before = copy(model.corfac)
+        @test all(>=(500.0 * (1 - 1e-12)), before)                         # the formula is at least min(dx, dy)
+        flat = [CartesianIndex(3, 4), CartesianIndex(11, 7), CartesianIndex(20, 10)]
+        for c in flat
+            model.minus_grad_phi0_sx[c] = 0.0; model.minus_grad_phi0_sy[c] = -0.0
+        end
+        model.minus_grad_phi0_sx[5, 5] = 0.0                               # one component zero: still the formula
+        FastHydrology.update_corfac!(model, g2)
+        @test all(model.corfac[c] == 500.0 for c in flat)
+        @test model.corfac[5, 5] == abs(model.minus_grad_phi0_sy[5, 5]) * 1e3 / (abs(model.minus_grad_phi0_sy[5, 5]) + eps())
+        others = trues(20, 10); foreach(c -> others[c] = false, flat); others[5, 5] = false
+        @test model.corfac[others] == before[others]
+        # q from a positive outflow on such a cell is now psi_out / (one face), not psi_out / eps
+        model.psi_out .= 1.0
+        FastHydrology.update_q_from_psi_out!(model)
+        @test model.q[3, 4] == min(1.0 / (500.0 + eps()), model.q_max)
+    end
+
     @testset "Quinn(original = true) weights" begin
         # one cell with a unit drop to every neighbour on a square grid: cardinal weight
         # tan(beta) L = (1/dx)(0.5 dx) = 0.5, diagonal (1/(sqrt(2) dx))(sqrt(2)/4 dx) = 0.25

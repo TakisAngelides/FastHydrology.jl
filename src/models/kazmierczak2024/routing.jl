@@ -551,12 +551,10 @@ end
 $(TYPEDSIGNATURES)
 
 Convert the routed flux `psi_out` [m3/s] to the distributed flux `q` [m2/s] via `q = psi_out / corfac`,
-clamped to `[q_min, q_max]`. `corfac` is exactly 0 at a cell whose (smoothed) potential gradient is
-identically zero, so the bare division gave 0/0 = NaN (net-refreezing cell, `psi_out == 0`) or Inf
-(`psi_out > 0`) there, and `max`/`min` propagate NaN. Adding `eps(T)` to the denominator, the same
-guard every other division in this file uses, keeps q finite (0 for `psi_out == 0`). For `psi_out > 0`
-on such a cell q is still huge, since the flow direction is genuinely undefined -- use `q_max` if you
-need to bound it. `epsT` is a plain scalar computed outside the broadcast for the reason given in
+clamped to `[q_min, q_max]`. `corfac` is never 0: where the (smoothed) potential gradient is exactly
+zero it is the width of one cell face, `min(dx, dy)` (see `update_q!`). The `eps(T)` added to the
+denominator, the guard every other division in this file uses, is kept so results elsewhere are
+unchanged. `epsT` is a plain scalar computed outside the broadcast for the reason given in
 `update_q!`.
 """
 function update_q_from_psi_out!(model::AbstractKazmierczakHydroModel)

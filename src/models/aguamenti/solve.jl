@@ -37,10 +37,7 @@ function prepare_aguamenti_routing!(model::AguamentiHydroModel, grid::AbstractHy
         r.phi0 .= model.phi0_true
         update_true_gradient_magnitude!(r, grid, r.gradient_discretization)
     end
-    epsT = eps(eltype(r.corfac))
-    dx, dy = grid.dx, grid.dy
-    @. r.corfac = (abs(r.minus_grad_phi0_sx) * dy + abs(r.minus_grad_phi0_sy) * dx) /
-                  (sqrt(r.minus_grad_phi0_sx * r.minus_grad_phi0_sx + r.minus_grad_phi0_sy * r.minus_grad_phi0_sy) + epsT)
+    update_corfac!(r, grid)   # q = psi_out / corfac; one cell face where the gradient vanishes
     invalidate_routing_tape!(r)
     model.info.routing_builds += 1
     return nothing

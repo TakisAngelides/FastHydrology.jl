@@ -51,19 +51,7 @@ function update_q!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state:
 
     # Correction factor from psi_out to q; depends only on the (already updated) potential
     # gradients, so it stays fixed regardless of the dissipation-melt branch taken below.
-    dx = grid.dx
-    dy = grid.dy
-    # eps(T) rather than a bare Float64 literal like 1e-15: keeps this (and every other
-    # division-by-zero guard in this file) in the model's own float type, so a Float32 grid
-    # broadcast doesn't get silently promoted to Float64 by a Float64 literal. Computed once as a
-    # plain scalar before the `@.` broadcast rather than per cell inside it.
-    T = eltype(model.minus_grad_phi0_sx)
-    epsT = eps(T)
-    # x*x rather than x^2.0: Float64^Float64 dispatches to libm's pow() per element (~17x slower
-    # than a plain multiply, benchmarked), and x^2 (integer literal) hits the literal_pow issue
-    # noted on DarcyWeisbachThickness below -- x*x is the fast path.
-    @. model.corfac = (abs(model.minus_grad_phi0_sx) * dy + abs(model.minus_grad_phi0_sy) * dx) /
-                       (sqrt(model.minus_grad_phi0_sx * model.minus_grad_phi0_sx + model.minus_grad_phi0_sy * model.minus_grad_phi0_sy) + epsT)
+    update_corfac!(model, grid)
 
     # The gradients (hence the routing graph) just changed, so any recorded TapedPsiOut traversal is stale.
     invalidate_routing_tape!(model)
@@ -237,4 +225,32 @@ function resolve_q!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state
 
     return nothing
 
+end
+
+
+"""
+$(TYPEDSIGNATURES)
+
+Correction factor `corfac` from `psi_out` [m3/s] to `q` [m2/s] (Eq. R4 of the K24 referee reports):
+the width of the cell across the flow direction given by the (smoothed) potential gradient,
+`(|sx| dy + |sy| dx) / |s|`, which is at least `min(dx, dy)`.
+
+Where the gradient is exactly zero the formula gives 0, and `q = psi_out / corfac` blew up to
+`psi_out / eps` (and, through the dissipation melt, grew further every sweep). This happens on a
+cell whose centred differences vanish although its routing still sends water on: inside a filled
+flat, where the fill leaves only tiny steps and the two neighbours on each axis are equal (the
+Tarboton and Quinn schemes still find a descent), or on a grounded cell with no grounded neighbour.
+There the flow direction is undefined, so the width of one cell face, `min(dx, dy)`, is used. Every
+other cell is unchanged.
+"""
+function update_corfac!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid)
+    # eps(T) rather than a bare Float64 literal keeps the guard in the model's own float type; x*x
+    # rather than x^2.0 avoids libm's pow() per element.
+    epsT = eps(eltype(model.corfac))
+    dx, dy = grid.dx, grid.dy
+    w_face = min(dx, dy)
+    @. model.corfac = ifelse((model.minus_grad_phi0_sx == 0) & (model.minus_grad_phi0_sy == 0), w_face,
+                       (abs(model.minus_grad_phi0_sx) * dy + abs(model.minus_grad_phi0_sy) * dx) /
+                       (sqrt(model.minus_grad_phi0_sx * model.minus_grad_phi0_sx + model.minus_grad_phi0_sy * model.minus_grad_phi0_sy) + epsT))
+    return nothing
 end
