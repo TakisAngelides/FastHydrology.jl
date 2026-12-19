@@ -11,6 +11,7 @@ using NCDatasets
     include("models/hab/hab_test.jl")
     include("models/aguamenti/aguamenti_test.jl")
     include("models/kazmierczak2024/data_loaders_test.jl")
+    include("common/sea_level_test.jl")
 end
 
 include("common/array_grid_test.jl")

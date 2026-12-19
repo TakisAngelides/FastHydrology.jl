@@ -366,7 +366,7 @@ function (tu::TillUptake)(i, j, W)
         u_b, A, D_s = r.abs_v_b[i, j], r.A_visc[i, j], ws.D_s[i, j]
         chi = tu.chi[i, j]
         N_t, h_t, k_t, h, b = ws.N_t[i, j], ws.h_t[i, j], ws.k_t[i, j], state.h[i, j], state.b[i, j]
-        marine, phi_land = ws.marine[i, j], ws.phi_land[i, j]
+        marine, phi_land, z_sl = ws.marine[i, j], ws.phi_land[i, j], state.z_sl[i, j]
         dH = tu.dH_dt === nothing ? z : tu.dH_dt[i, j]
     end
     q_on, q_sn, N_sn = ws.q_on[i, j], ws.q_sn[i, j], ws.N_sn[i, j]      # per solve, update_channel_thresholds!
@@ -378,7 +378,7 @@ function (tu::TillUptake)(i, j, W)
         q = min(max(hypot(ax + bx * out, ay + by * out), q_min), q_max)
         N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on, N_sn)
         N_inf, _ = regime_pressure(p, N_star, p_i)
-        return outlet_corrected_pressure(p, N_inf, h, b, marine, phi_land)
+        return outlet_corrected_pressure(p, N_inf, h, b, marine, phi_land, z_sl)
     end
     coeffs = till_relax_coefficients(p, N_t, dt, h_t, k_t, p_i, dH)
     demand(u) = till_relax_to(p, coeffs, N_of(u))[2]
@@ -544,7 +544,8 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
         N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on,
                                                 N_sn = ws.N_sn[i, j])
         N_inf, regime = regime_pressure(p, N_star, p_i)
-        N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j], ws.phi_land[i, j])
+        N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j], ws.phi_land[i, j],
+                                      state.z_sl[i, j])
 
         ws.N_star[i, j] = N_star; ws.N_inf[i, j] = N_inf; ws.N_wet[i, j] = N
         ws.regime[i, j] = regime

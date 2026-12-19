@@ -72,7 +72,7 @@ where phi0 = 0), which otherwise creates spurious drainage divides (a high-N ban
 radius inside the boundary, collapsing to a single hot spot for large kernels) and inflates N on the
 boundary cells.
 - [`GroundedIce`](@ref) (default): the `GROUNDED` cells, plus the `OTHER_BASIN` cells that carry
-  grounded ice (`h > 0` and `rho_i h >= -rho_sw b`), i.e. the ice beyond a basin cut. The smoothing
+  grounded ice (`h > 0` and `rho_i h >= rho_sw (z_sl - b)`), i.e. the ice beyond a basin cut. The smoothing
   then feels the ice across the cut, as the stress coupling it stands for would. `OTHER_BASIN` cells
   without ice (no data, such as the padding around a mesh) or with floating ice are left out. (No water
   crosses into `OTHER_BASIN` either way: those faces are closed.)
@@ -113,7 +113,7 @@ end
 function update_phi_weight!(model::AbstractKazmierczakHydroModel, state::HydroState, ::GroundedIce)
     T = eltype(model.phi_weight)
     @. model.phi_weight = ifelse((state.mask == GROUNDED) |
-                                 ((state.mask == OTHER_BASIN) & (state.h > 0) & (model.rho_i * state.h >= -model.rho_sw * state.b)), one(T), zero(T))
+                                 ((state.mask == OTHER_BASIN) & (state.h > 0) & (model.rho_i * state.h >= -model.rho_sw * (state.b - state.z_sl))), one(T), zero(T))
     return nothing
 end
 
@@ -158,7 +158,8 @@ end
 $(TYPEDSIGNATURES)
 
 Set the routing potential `model.phi0_filled` of the outlet cells to the potential of their water:
-`rho_w g b + rho_sw g max(-b, 0)` under the ocean (its hydrostatic pressure at the bed) and
+`rho_w g b + rho_sw g max(z_sl - b, 0)` under the ocean (its hydrostatic pressure at the bed, `z_sl` the sea
+level `state.z_sl`) and
 `rho_w g b` on land (atmospheric pressure). Their geometric phi0 is not the potential of any
 subglacial water (under an ice shelf it misses the water column below the ice, on padding without
 data it is 0), but routing compares it with the grounded cells next to it, to decide whether water
@@ -168,7 +169,7 @@ the grounding line drains into the ocean exactly when its ice is above flotation
 function set_outlet_potential!(model::AbstractKazmierczakHydroModel, state::HydroState)
     rho_w_g, rho_sw_g = model.rho_w * model.g, model.rho_sw * model.g
     z = zero(eltype(state.b))
-    @. model.phi0_filled = ifelse(state.mask == OCEAN, rho_w_g * state.b + rho_sw_g * max(-state.b, z),
+    @. model.phi0_filled = ifelse(state.mask == OCEAN, rho_w_g * state.b + rho_sw_g * max(state.z_sl - state.b, z),
                            ifelse(state.mask == LAND, rho_w_g * state.b, model.phi0_filled))
     return nothing
 end

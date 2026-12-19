@@ -24,15 +24,16 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Update the water pressure p_w.
+Update the water pressure p_w: the ocean's hydrostatic pressure `P_w rho_sw g (z_sl - b)` where the bed is below
+sea level `z_sl` (`state.z_sl`), 0 where it is above.
 """
 function update_p_w!(model::HABHydroModel, grid::AbstractHydroGrid, state::HydroState)
 
     # Scalar coefficient precomputed once rather than re-evaluated per cell inside the broadcast.
     neg_coeff = -model.P_w * model.rho_sw * model.g
-    @. model.p_w = neg_coeff * state.b
+    @. model.p_w = neg_coeff * (state.b - state.z_sl)
     overwrite_where!(grid, model.p_w, state.mask, !=(GROUNDED), state.h; scale = model.P_w * model.rho_i * model.g)
-    overwrite_where!(grid, model.p_w, state.b, >=(0.0), 0.0)
+    @. model.p_w = ifelse(state.b >= state.z_sl, zero(eltype(model.p_w)), model.p_w)
 
     return nothing
 

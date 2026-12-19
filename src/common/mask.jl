@@ -92,22 +92,23 @@ Cells are classified in this order:
    padding without data around a rasterised mesh.
 2. `grounded[i, j]` (if given): [`GROUNDED`](@ref). Use it for the host model's own grounded mask, which
    overrides the flotation test below. Without it, every cell with grounded ice is `GROUNDED`.
-3. Open water or floating ice, `rho_i*h < -rho_sw*b`: [`OCEAN`](@ref).
+3. Open water or floating ice, `rho_i*h < rho_sw*(z_sl - b)`: [`OCEAN`](@ref).
 4. Other ice (`h > 0`): grounded ice not in `grounded`, so [`OTHER_BASIN`](@ref).
 5. The rest, ice-free with the bed at or above sea level: [`LAND`](@ref).
 
-`rho_i` and `rho_sw` [kg/m3] default to `KazmierczakHydroModel`'s.
+`rho_i` and `rho_sw` [kg/m3] default to `KazmierczakHydroModel`'s. `z_sl` is the sea level [m, datum of `b`], a
+number or a field (default 0), as in [`HydroState`](@ref).
 """
 function classify_mask(h::AbstractMatrix{<:Real}, b::AbstractMatrix{<:Real};
                        grounded::Union{Nothing, AbstractMatrix{Bool}} = nothing,
                        closed::Union{Nothing, AbstractMatrix{Bool}} = nothing,
-                       rho_i::Real = 917.0, rho_sw::Real = 1028.0)
+                       rho_i::Real = 917.0, rho_sw::Real = 1028.0, z_sl::Union{Real, AbstractMatrix{<:Real}} = 0)
     size(h) == size(b) || throw(ArgumentError("classify_mask: h size $(size(h)) != b size $(size(b))"))
-    for (name, a) in (("grounded", grounded), ("closed", closed))
+    for (name, a) in (("grounded", grounded), ("closed", closed), ("z_sl", z_sl isa Real ? nothing : z_sl))
         (a === nothing || size(a) == size(h)) || throw(ArgumentError("classify_mask: $name size $(size(a)) != h size $(size(h))"))
     end
     codes = map(CartesianIndices(h)) do I
-        floating = rho_i * h[I] < -rho_sw * b[I]
+        floating = rho_i * h[I] < -rho_sw * (b[I] - (z_sl isa Real ? z_sl : z_sl[I]))
         if closed !== nothing && closed[I]
             OTHER_BASIN
         elseif grounded === nothing ? (h[I] > 0 && !floating) : grounded[I]
