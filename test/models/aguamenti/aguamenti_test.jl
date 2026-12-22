@@ -2,8 +2,8 @@ using FastHydrology
 using FastHydrology: AguamentiParams, sheet_flux, film_flux, sheet_saturation_flux, sheet_N_for_flux,
     channel_discharge, channel_N_for_flux, canal_depth, canal_discharge, canal_N_for_flux, critical_flux,
     onset_flux, channel_growth_rate, total_flux, saddle_node_flux, flux_balance_root, regime_pressure,
-    canal_cover_pressure, canal_cover, grounding_line_correction, advance_channel_indicator, steady_channel_indicator,
-    till_void_ratio, till_stress, till_bounds, till_consolidation_time, till_relax, till_from_exchange,
+    canal_cover_pressure, canal_cover, canal_saturation_flux, film_saturation_flux, grounding_line_correction, advance_channel_indicator, steady_channel_indicator,
+    till_void_ratio, till_stress, till_bounds, till_consolidation_time, till_relax, till_stress_after_exchange,
     AGUAMENTI_UPLIFT, AGUAMENTI_PRESSURIZED, AGUAMENTI_FREE_SURFACE, AGUAMENTI_DRY,
     AGUAMENTI_COLD, AGUAMENTI_NOT_GROUNDED
 using FastHydrology: GROUNDED, LAND, OCEAN
@@ -72,15 +72,19 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test 1e6 <= q_A * YR <= 1e8
         p_lam = aguamenti_model(grid1; Re_c = 1e30).params
         @test critical_flux(p_lam, 100.0, u_b) ≈ p.rho_i * p.L_w * u_b * p.h_r / (2 * p.l_r * 100.0) rtol = 1e-8
-        # q_on = q_h,sat unless u_b < 2 k_d h_r^2 l_r Psi^2 / (rho_i L_w) (0.4 m/a at Psi = 100), laminar.
+        # q_Lambda > q_h,sat, i.e. the sheet is stable up to the onset q_on = q_h,sat, unless
+        # u_b < 2 k_d h_r^2 l_r Psi^2 / (rho_i L_w) (0.4 m/a at Psi = 100, laminar; 0.2 m/a with the Reynolds correction).
         u_crit = 2 * p.k_d * p.h_r^2 * p.l_r * 100.0^2 / (p.rho_i * p.L_w)
         @test isapprox(u_crit * YR, 0.4; rtol = 0.05)
-        @test onset_flux(p_lam, 100.0, 2u_crit) == sheet_saturation_flux(p_lam, 100.0)
-        @test onset_flux(p_lam, 100.0, u_crit / 2) < sheet_saturation_flux(p_lam, 100.0)
+        @test onset_flux(p_lam, 100.0) == sheet_saturation_flux(p_lam, 100.0)
+        @test critical_flux(p_lam, 100.0, 1.01u_crit) > onset_flux(p_lam, 100.0) > critical_flux(p_lam, 100.0, 0.99u_crit)
+        @test critical_flux(p, 100.0, 0.21 / YR) > onset_flux(p, 100.0) > critical_flux(p, 100.0, 0.18 / YR)
+        @test critical_flux(p, 1000.0, 6 / YR) > onset_flux(p, 1000.0) > critical_flux(p, 1000.0, 5 / YR)
         # Channel growth time at onset: 0.2 a (Psi = 1000), 6 a (100), 360 a (10).
         for (Psi, t) in ((1000.0, 0.2), (100.0, 6.0), (10.0, 360.0))
-            q_on = onset_flux(p, Psi, u_b)
-            @test isapprox(1 / channel_growth_rate(p, q_on, Psi, u_b) / YR, t; rtol = 0.25)
+            q_on = onset_flux(p, Psi)
+            @test isapprox(1 / channel_growth_rate(p, q_on, Psi) / YR, t; rtol = 0.25)
+            @test channel_growth_rate(p, prevfloat(q_on), Psi) == 0     # stable below saturation
         end
     end
 
@@ -115,8 +119,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         q_sat = sheet_saturation_flux(p, Psi)
         q_sn, N_m = saddle_node_flux(p, 0.0, Psi, u_b, A, 2e-3)
         @test 0 < q_sn <= q_sat
-        # q_sat / q_sn is 1.0, 1.7 and 80 at Psi = 10, 100 and 1000 (Appendix D4)
-        for (Psi_, ratio) in ((10.0, 1.0), (100.0, 1.7), (1000.0, 80.0))
+        # q_sat / q_sn is 1.0, 1.5 and 51 at Psi = 10, 100 and 1000 (Appendix D4)
+        for (Psi_, ratio) in ((10.0, 1.0), (100.0, 1.5), (1000.0, 51.0))
             qs, _ = saddle_node_flux(p, 0.0, Psi_, u_b, A, 2e-3)
             @test isapprox(sheet_saturation_flux(p, Psi_) / qs, ratio; rtol = 0.3)
         end
@@ -171,6 +175,22 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test grounding_line_correction(p, 1e6, 2000.0, 0.0) ≈ 1e6 rtol = 1e-6
     end
 
+    @testset "channel conductivity: force balance of a semicircular channel" begin
+        # K follows from Psi S = (f/8) rho_w u^2 P, with S = pi r^2/2 the section and P = (pi + 2) r the wetted perimeter,
+        # and Q = u S = K S^alpha Psi^(beta - 1)
+        for f in (0.05, 0.1, 0.195), r in (0.1, 1.0, 5.0), Psi in (10.0, 1000.0)
+            pf = aguamenti_model(grid1; f = f).params
+            S, P = pi * r^2 / 2, (pi + 2) * r
+            Q = pf.K_h * S^pf.alpha * Psi^(pf.beta - 1)
+            @test Psi * S ≈ f / 8 * pf.rho_w * (Q / S)^2 * P rtol = 1e-12
+        end
+        # k_c = 0.1 of GlaDS in SHMIP is f = 0.195; the canals use the same f
+        @test aguamenti_model(grid1; f = 0.195).params.K_h ≈ 0.1 rtol = 1e-3
+        @test p.k_can ≈ sqrt(8 / (p.rho_w * p.f)) rtol = 1e-14
+        # the K24 model uses the same K by default
+        @test aguamenti_model(grid1).routing.K == aguamenti_model(grid1).params.K_h
+    end
+
     @testset "channel indicator (Eq. 21)" begin
         L0 = 1 / YR
         # growth from 0 at Lambda_0 for one e-folding time
@@ -191,7 +211,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         FH = FastHydrology
         Psi, p_i, D_s = 100.0, 917 * 9.81 * 1500, 0.0
         q_sn, N_sn = saddle_node_flux(p, 0.0, Psi, u_b, A, D_s)
-        q_on = onset_flux(p, Psi, u_b)
+        q_on = onset_flux(p, Psi)
         sheet(q) = flux_balance_root(p, q, 0.0, 0.0, Psi, u_b, A, D_s, p_i, q_sn)[1]
         # (b) chi = 1 and q >= q_sn: the channelized branch, as before (the larger root of q_tot(N; 1))
         for q in (q_sn, 1.2q_sn, 0.9q_on)
@@ -213,8 +233,6 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             end
         end
         @test FH.closing_root(p, 0.6q_sn, p.chi_min, 0.0, Psi, u_b, A, D_s, p_i) ≈ sheet(0.6q_sn) rtol = 1e-5
-        # a developing channel (q >= q_on) keeps the uplift floor until chi_dev
-        @test flux_balance_root(p, 1.01q_on, 0.5, 0.0, Psi, u_b, A, D_s, p_i, q_sn; developing = true, N_sn) == (0.0, true)
         # (a) one cell, q falling from above q_sn to below it while chi decays by creep (closure time 0.065 a):
         # N has no jump (the largest change per step shrinks with dt, like that of the fold of the channelized
         # branch it leaves), and ends on the sheet root once chi reaches 0
@@ -222,9 +240,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             chi, N, Ns = 1.0, 1.05N_sn, Float64[]
             for k in 1:round(Int, 3YR / dt)
                 q = q_sn * max(1.05 - 0.15 * k * dt / YR, 0.8)
-                chi = advance_channel_indicator(p, chi, q, q_on, q_sn, channel_growth_rate(p, q, Psi, u_b), N, A, dt)
-                N_star, _ = flux_balance_root(p, q, closing || q >= q_sn ? chi : 0.0, 0.0, Psi, u_b, A, D_s, p_i, q_sn;
-                                              developing = q >= q_on, N_sn)
+                chi = advance_channel_indicator(p, chi, q, q_on, q_sn, channel_growth_rate(p, q, Psi), N, A, dt)
+                N_star, _ = flux_balance_root(p, q, closing || q >= q_sn ? chi : 0.0, 0.0, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
                 N = regime_pressure(p, N_star, p_i)[1]
                 push!(Ns, N)
             end
@@ -235,8 +252,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test j4 < 0.05 && j4 < 0.5j3
         @test chi_end == 0
         @test N_end ≈ sheet(0.8q_sn) rtol = 1e-12
-        # (the sheet branch at once, as before: a jump of ~0.55 of the range that does not shrink with dt)
-        @test closing_run(1e-4YR; closing = false)[1] > 0.5
+        # (the sheet branch at once, as before: a jump of ~0.43 of the range that does not shrink with dt)
+        @test closing_run(1e-4YR; closing = false)[1] > 0.4
     end
 
     @testset "till reservoir (Sect. 3.5)" begin
@@ -256,9 +273,9 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         N_new, demand, dN_u, stiffness = till_relax(p, 3e5, 1e5, T_t, 5.0, 1e-16, 1e7, 0.0)
         @test N_new ≈ 1e5 + 2e5 * exp(-1) rtol = 1e-12
         @test demand > 0 && dN_u == 0
-        # Eq. (28c) is the step average of Eq. (19a) along the exact solution
-        @test demand ≈ FastHydrology.till_exchange_rate(p, 3e5, 1e5, 5.0, 1e-16) * (1 - exp(-1)) rtol = 1e-12
-        @test till_from_exchange(p, 3e5, demand, T_t, stiffness, 1e7) ≈ N_new rtol = 1e-10
+        # the exchange is the change of the stored water, and applied in full it gives the same stress
+        @test demand * T_t ≈ 5.0 / p.B * log((1 + till_void_ratio(p, N_new)) / (1 + till_void_ratio(p, 3e5))) rtol = 1e-12
+        @test till_stress_after_exchange(p, 3e5, demand, T_t, 5.0, 1e7) ≈ N_new rtol = 1e-10
         # The exchange rate at the start matches Eq. (19a) for a short step
         dt = 1e-4 * T_t
         _, d, _, _ = till_relax(p, 3e5, 1e5, dt, 5.0, 1e-16, 1e7, 0.0)
@@ -279,17 +296,14 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         for (N_t, N, dH, dtk) in ((3e5, 1e5, -3 / YR, 0.7YR), (1e5, 4e5, 2 / YR, 3YR), (2e5, 2e5, 5 / YR, 0.1YR))
             c = FH.till_relax_coefficients(p, N_t, dtk, 5.0, 1e-16, 1e7, dH)
             drive = (1 - p.B) * p.rho_i * p.g * dH
-            n = 200_000; h = dtk / n; x = N_t; m = 0.0
-            for _ in 1:n            # RK4 for N_t, trapezoid for the mean of Eq. (19a)
+            n = 20_000; h = dtk / n; x = N_t
+            for _ in 1:n            # RK4 for N_t
                 f(y) = -(y - N) / c.T_t + drive
                 k1 = f(x); k2 = f(x + h / 2 * k1); k3 = f(x + h / 2 * k2); k4 = f(x + h * k3)
-                xn = x + h / 6 * (k1 + 2k2 + 2k3 + k4)
-                m += h / 2 * (FH.till_exchange_rate(p, x, N, 5.0, 1e-16) + FH.till_exchange_rate(p, xn, N, 5.0, 1e-16))
-                x = xn
+                x += h / 6 * (k1 + 2k2 + 2k3 + k4)
             end
-            N_new, demand = FH.till_relax_to(p, c, N)
+            N_new, _ = FH.till_relax_to(p, c, N)
             @test N_new ≈ x rtol = 1e-9
-            @test demand ≈ m / dtk rtol = 1e-6
         end
         # Eq. (29): the exchange of Eq. (28c), applied in full, takes the till to the Eq. (28b) value, for
         # any step and ice-load change; a bounded exchange leaves the till where it applies less
@@ -298,19 +312,77 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             c = FH.till_relax_coefficients(p, N_t, dtk, 5.0, k_t, 1e7, dH)
             N_rel, ex = FH.till_relax_to(p, c, N_lag)
             @test FH.till_lagged_exchange(p, c, N_lag) == ex
-            @test till_from_exchange(p, N_t, ex, dtk, c.stiffness, 1e7, c.dN_u) ≈ N_rel rtol = 1e-10
+            @test till_stress_after_exchange(p, N_t, ex, dtk, 5.0, 1e7, c.dN_u) ≈ N_rel rtol = 1e-10
+            @test ex >= -c.release_max * (1 + 1e-12)
             dH == 0 && @test min(N_t, clamp(N_lag, c.N_min, c.N_max)) * (1 - 1e-10) <= N_rel <=
                              max(N_t, clamp(N_lag, c.N_min, c.N_max)) * (1 + 1e-10)
-            ex > 0 && @test till_from_exchange(p, N_t, ex / 2, dtk, c.stiffness, 1e7, c.dN_u) >= N_rel
+            ex > 0 && @test till_stress_after_exchange(p, N_t, ex / 2, dtk, 5.0, 1e7, c.dN_u) >= N_rel
         end
         c = FH.till_relax_coefficients(p, 3e5, YR, 5.0, 1e-16, 1e7, 0.0)
         @test FH.till_lagged_exchange(p, c, 0.0) ≈ FH.till_lagged_exchange(p, c, c.N_min) rtol = 1e-12
         @test FH.till_lagged_exchange(p, c, 3e5) == 0
-        # Eq. (27): the till releases at most (theta - theta_min) h_t / dt, theta_min at N_max
-        @test c.release_max ≈ (FH.till_water_content(p, 3e5) - FH.till_water_content(p, c.N_max)) * 5.0 / YR rtol = 1e-12
+        # Eq. (27): the till releases at most the water that brings it to N_max, and then is there
+        @test c.release_max ≈ 5.0 / p.B * log((1 + till_void_ratio(p, 3e5)) / (1 + till_void_ratio(p, c.N_max))) / YR rtol = 1e-12
+        @test till_stress_after_exchange(p, 3e5, -c.release_max, YR, 5.0, 1e7) ≈ c.N_max rtol = 1e-10
         # Stable for a step far longer than T_t: the till reaches N
         N_new, _, _, _ = till_relax(p, 3e5, 1e5, 1e4 * T_t, 5.0, 1e-16, 1e7, 0.0)
         @test N_new ≈ 1e5 rtol = 1e-10
+    end
+
+    @testset "till step: the water exchanged is conserved for any step" begin
+        FH = FastHydrology
+        h_t, k_t = 5.0, 1e-16
+        # the storage law and its inverse
+        for N_a in (1e3, 1e5, 1.7e6), N_b in (50.0, 2e5, 1.5e6)
+            w = FH.till_water_uptake(p, N_a, N_b - N_a, h_t)
+            @test w ≈ h_t / p.B * log((1 + till_void_ratio(p, N_b)) / (1 + till_void_ratio(p, N_a))) rtol = 1e-10
+            @test FH.till_stress_after_uptake(p, N_a, w, h_t) ≈ N_b rtol = 1e-10
+        end
+        # it is the integral of Eq. (19a) along Eq. (19b) with T_t of the current N_t
+        x, N, n = 3e5, 1e5, 20_000
+        dt = 5YR; h = dt / n; w = 0.0
+        f(y) = -(y - N) / till_consolidation_time(p, y, h_t, k_t)
+        for _ in 1:n
+            k1 = f(x); k2 = f(x + h / 2 * k1); k3 = f(x + h / 2 * k2); k4 = f(x + h * k3)
+            xn = x + h / 6 * (k1 + 2k2 + 2k3 + k4)
+            w += h / 2 * (FH.till_exchange_rate(p, x, N, h_t, k_t) + FH.till_exchange_rate(p, xn, N, h_t, k_t))
+            x = xn
+        end
+        @test w ≈ FH.till_water_uptake(p, 3e5, x - 3e5, h_t) rtol = 1e-7
+        # a cycle N = 0.3 -> 0.1 -> 0.3 MPa gives back the water it took, and the same water for any step
+        up = Float64[]
+        for dt in (0.1YR, YR, 10YR, 100YR)
+            N_t, w = 3e5, 0.0
+            for N in (1e5, 3e5)
+                for _ in 1:ceil(Int, 300YR / dt)
+                    N_t, d, _, _ = till_relax(p, N_t, N, dt, h_t, k_t, 1e7, 0.0)
+                    w += d * dt
+                end
+                N == 1e5 && push!(up, w)
+            end
+            @test N_t ≈ 3e5 rtol = 1e-6
+            @test abs(w) < 1e-6 * up[end]
+        end
+        @test all(w -> isapprox(w, up[1]; rtol = 1e-6), up)
+        # drained by freeze-on from a loose state, the till gives the water it holds above N_max and no more
+        for dt in (0.1YR, YR, 100YR)
+            N_t, w = 1e3, 0.0
+            for _ in 1:20
+                c = FH.till_relax_coefficients(p, N_t, dt, h_t, k_t, 1e7, 0.0)
+                w += c.release_max * dt
+                N_t = till_stress_after_exchange(p, N_t, -c.release_max, dt, h_t, 1e7)
+            end
+            @test w ≈ h_t / p.B * log((1 + p.e_r) / (1 + p.e_min)) rtol = 1e-10        # 1.64 m
+        end
+        # the undrained increment exchanges no water
+        N_new, demand, dN_u, _ = till_relax(p, 3e5, 3e5, 10YR, h_t, 1e-30, 1e7, -1 / YR)
+        @test N_new ≈ 3e5 + dN_u rtol = 1e-10
+        @test abs(demand) * 10YR < 1e-10
+        # Float32: the exchange of a short step is not lost to round-off
+        p32 = AguamentiHydroModel(ArrayHydroGrid(3, 3, (0.0f0, 3f3), (0.0f0, 3f3); T = Float32), zeros(Float32, 3, 3), fill(1f-6, 3, 3),
+                                  fill(2.4f-24, 3, 3), zeros(Float32, 3, 3), zeros(Float32, 3, 3)).params
+        c32 = FH.till_relax_coefficients(p32, 3f5, Float32(1e-3YR), 5f0, 1f-16, 1f7, 0f0)
+        @test FH.till_relax_to(p32, c32, 1f5)[2] ≈ FH.till_exchange_rate(p, 3e5, 1e5, h_t, k_t) rtol = 1e-2
     end
 
     @testset "steady state: hard, soft and mixed beds" begin
@@ -370,7 +442,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test supply ≈ outflow + sinks rtol = 1e-8
         # Cold cells: dry, no flux, the dry N
         @test m.regime[1, 1] == AGUAMENTI_COLD && m.dry[1, 1] == 1 && m.q[1, 1] == 0
-        @test state.N[3, 2] == min(m.N_t[3, 2], m.p_i[3, 2])
+        k32 = m.kappa[3, 2]
+        @test 0 < k32 < 1 && state.N[3, 2] ≈ (1 - k32) * m.p_i[3, 2] + k32 * min(m.N_t[3, 2], m.p_i[3, 2])
         # inflow from upstream refreezes in a cold cell (hard bed, so the till takes none of it)
         mc = aguamenti_model(grid; cold = cold)
         step!(mc, grid, state, YR)
@@ -494,10 +567,11 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             @test !mh.info.dissipation_held && isnan(mh.info.res_diss) && !mf.info.dissipation_held
             @test s_free.N == s_held.N && mf.chi == mh.chi
         end
-        # the failure it fixes: with till (kappa = 0.5) the first step of the bumped margin (G = 5) keeps
-        # moving with the free rule; the default holds the dissipation flux at sweep 10 and converges
-        for kap in (0.5,)
-            gf, sf = aguamenti_margin(; bump = 50.0); gh, sh = aguamenti_margin(; bump = 50.0)
+        # the failure it fixes: with till (kappa = 0.3) the first step, of 1 s, of the bumped margin (G = 5) keeps
+        # moving with the free rule (a residual of 2 rtol, at the resolution of the uptake root for so short a step);
+        # the default holds the dissipation flux at sweep 10 and converges
+        for kap in (0.3,)
+            gf, sf = aguamenti_margin(; bump = 100.0); gh, sh = aguamenti_margin(; bump = 100.0)
             mf1 = aguamenti_model0(gf; kappa = kap, G = 5.0, dissipation_rule = FreeDissipation())
             mh1 = aguamenti_model0(gh; kappa = kap, G = 5.0)
             step!(mf1, gf, sf, 1.0); step!(mh1, gh, sh, 1.0)
@@ -519,6 +593,75 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         end
     end
 
+    @testset "friction heat against conduction: no switching between wet and dry" begin
+        F = FastHydrology
+        yr = 365.25 * 86400.0
+        Nx, Ny, dx = 21, 3, 1e4
+        grid = ArrayHydroGrid(Nx, Ny, (0.0, Nx * dx), (0.0, Ny * dx))
+        mask = fill(GROUNDED, Nx, Ny); mask[end, :] .= OCEAN
+        g = mask .== GROUNDED
+        b = [-100.0 - 10i for i in 1:Nx, j in 1:Ny]
+        h = [g[i, j] ? 400 + 1800 * sqrt(1 - (i - 0.5) / Nx) : 0.0 for i in 1:Nx, j in 1:Ny]
+        o = ones(Nx, Ny)
+        law = RegularizedCoulombSlidingLaw(c_till = 0.3)
+        build(kappa, ub, qT; kw...) = (HydroState(grid, HydroMask(mask), copy(h), copy(b)),
+            AguamentiHydroModel(grid, kappa .* o, ub / yr .* o, 2.4e-24 .* o, 0.05 .* o, qT .* o; sliding_law = law, k_t = 1e-15, kw...))
+        partly = 0
+        for kappa in (0.0, 0.05, 0.5, 1.0), (ub, qT) in ((1.0, 0.06), (2.0, 0.08), (5.0, 0.12), (100.0, 0.12))
+            ends = Matrix{Float64}[]
+            for dt in (0.25, 1.0)
+                s, m = build(kappa, ub, qT)
+                @test F.solve_aguamenti!(m, grid, s, F.SteadyMode())
+                ok = true; jump = 0.0
+                for k in 1:round(Int, 20 / dt)
+                    N0 = copy(s.N)
+                    step!(m, grid, s, dt * yr)
+                    ok &= m.info.converged
+                    k * dt > 10 && (jump = max(jump, maximum(abs, s.N .- N0)))
+                end
+                @test ok
+                @test jump < 1e5                              # with lagged friction: up to p_i, every step
+                push!(ends, copy(s.N))
+                partly += count(m.partial[g] .!= 0)
+                # every cell conserves water, with the frictional melt at the N it ends with
+                r = m.routing; tp = r.routing_tape
+                inflow = zeros(Nx, Ny)
+                for k in eachindex(tp.w)
+                    tp.src_i[k] == 0 || (inflow[tp.dst_i[k], tp.dst_j[k]] += tp.w[k] * m.psi_out[tp.src_i[k], tp.src_j[k]])
+                end
+                melt = (r.mdot_total .+ (F.calc_tau_b.(Ref(law), s.N, r.abs_v_b) .- r.tau_b) .* r.abs_v_b ./ r.L_w) ./ m.rho_w
+                err = inflow .+ (melt .+ m.freeze_deficit .- m.mdot_t) .* dx^2 .- m.psi_out
+                # relative to the friction and conduction themselves: their difference, the melt, can vanish
+                heat = (abs.(r.mdot_fixed) .+ F.calc_tau_b.(Ref(law), s.N, r.abs_v_b) .* r.abs_v_b ./ r.L_w) ./ m.rho_w
+                @test maximum(abs, err[g]) <= 1e-9 * maximum(heat[g]) * dx^2
+                # partly wet: nothing flows out, and N lies between the wet and the dry value
+                for c in findall(m.partial .!= 0)
+                    @test m.psi_out[c] == 0 && m.regime[c] == F.AGUAMENTI_PARTLY_WET && 0 < s.N[c] <= m.p_i[c]
+                end
+            end
+            @test ends[1] ≈ ends[2] rtol = 0.02               # the state does not depend on the time step
+        end
+        @test partly > 0
+        # the steady state does not depend on the N the solve starts from
+        sa, ma = build(0.0, 2.0, 0.08); sb, mb = build(0.0, 2.0, 0.08); sb.N .= 8e6 .* g
+        update_steady_state!(ma, grid, sa); update_steady_state!(mb, grid, sb)
+        @test sa.N ≈ sb.N rtol = 1e-6
+        # without an N-dependent law, or without sliding, the two options are the same
+        for kw in ((; sliding_law = NoFrictionSlidingLaw()), (; sliding_law = PrescribedFieldSlidingLaw(grid, 1e5 .* o)))
+            s1, m1 = build(0.3, 20.0, 0.0; kw...); s2, m2 = build(0.3, 20.0, 0.0; kw..., lagged_friction = true)
+            update_steady_state!(m1, grid, s1); update_steady_state!(m2, grid, s2)
+            @test s1.N == s2.N
+        end
+        # the scalar shear stress of the cell balance is that of the field version, for every law
+        for l in (law, PowerPlasticSlidingLaw(c_till = 0.4, q = 0.25), RegularizedCoulombFieldSlidingLaw(grid, 0.3 .* o),
+                  ShaktiRegularizedCoulombSlidingLaw(grid, 2.4e-24 .* o, 0.4))
+            s, m = build(0.0, 50.0, 0.0; sliding_law = l)
+            s.N .= 1e6 .* g
+            F.update_tau_b!(m.routing, s, m.routing.sliding_law)
+            @test m.routing.tau_b[5, 2] ≈ F.cell_tau_b(m.routing.sliding_law, 1e6, m.routing.abs_v_b[5, 2], 5, 2)
+        end
+    end
+
     @testset "routing options, sliding coupling and N_from_ub!" begin
         grid, state = aguamenti_margin()
         mh = aguamenti_model(grid; routing_potential = HydraulicRouting(), max_iters = 200)
@@ -527,14 +670,14 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         mg = aguamenti_model(grid)
         update_steady_state!(mg, grid, state)
         @test all(isfinite, Nh)
-        # with a regularized Coulomb law the frictional heat depends on N: solved in the same loop (joint),
-        ms = aguamenti_model(grid; sliding_law = RegularizedCoulombSlidingLaw(c_till = 0.5), max_iters = 100,
-                             lagged_friction = false)
+        # with a regularized Coulomb law the frictional heat depends on N: solved per cell with its water (default),
+        ms = aguamenti_model(grid; sliding_law = RegularizedCoulombSlidingLaw(c_till = 0.5), max_iters = 100)
+        @test !ms.lagged_friction
         @test FastHydrology.solve_aguamenti!(ms, grid, state, FastHydrology.SteadyMode())
         @test any(ms.Q_b .> 0)
         N_joint = copy(state.N)
-        # or (default) from the N the solve starts from, held during the solve: repeated calls reach the same state
-        ml = aguamenti_model(grid; sliding_law = RegularizedCoulombSlidingLaw(c_till = 0.5))
+        # or from the N the solve starts from, held during the solve: repeated calls reach the same state
+        ml = aguamenti_model(grid; sliding_law = RegularizedCoulombSlidingLaw(c_till = 0.5), lagged_friction = true)
         @test ml.lagged_friction
         state.N .= 0
         update_steady_state!(ml, grid, state)
@@ -564,18 +707,210 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test_throws ArgumentError aguamenti_model(grid; routing_options = (psi_out_algorithm = RecursivePsiOut(),))
     end
 
-    @testset "review fixes" begin
-        Psi, p_i = 100.0, 917 * 9.81 * 2000
-        q_sat = sheet_saturation_flux(p, Psi)
-        q_sn, _ = saddle_node_flux(p, 0.0, Psi, u_b, A, 2e-3)
-        # A channel developing from uplift keeps the cell at the floor until it is developed
-        q = 1.6q_sat
-        N_dev, _ = flux_balance_root(p, q, 0.1, 0.0, Psi, u_b, A, 2e-3, p_i, q_sn; developing = true)
-        @test N_dev == 0
-        N_full, _ = flux_balance_root(p, q, 1.0, 0.0, Psi, u_b, A, 2e-3, p_i, q_sn; developing = true)
-        N_young, _ = flux_balance_root(p, q, 0.1, 0.0, Psi, u_b, A, 2e-3, p_i, q_sn)    # bistable band: not growing
-        @test N_full > 0 && N_young >= N_full
+    @testset "no sliding: no channel until the sheet is saturated, N tends to the floor" begin
+        grid, state = aguamenti_margin()
+        function run(v; steps = 0)
+            local m = AguamentiHydroModel(grid, zeros(grid.Nx, grid.Ny), v, fill(A, grid.Nx, grid.Ny), fill(0.05, grid.Nx, grid.Ny),
+                                          zeros(grid.Nx, grid.Ny); dissipation_melt = false)
+            local s = deepcopy(state)
+            steps == 0 ? update_steady_state!(m, grid, s) : foreach(_ -> step!(m, grid, s, 100YR), 1:steps)
+            return m, s
+        end
+        rows(v) = (ub = fill(u_b, grid.Nx, grid.Ny); ub[1, :] .= v; ub)       # an ice divide: the first row does not slide
+        m, s = run(rows(0.0)); mr, sr = run(rows(u_b))
+        @test all(m.q[1, :] .> 0) && all(m.q_on[1, :] .> m.q[1, :])
+        @test m.q_on == mr.q_on                                               # the onset does not depend on sliding
+        @test all(m.chi .== 0) && all(m.N_inf[1, :] .== p.N_f)
+        @test s.N[2:end, :] == sr.N[2:end, :]                                 # the sliding ice is not affected
+        # N -> 0 (the floor) continuously as u_b -> 0, as u_b^(1/3)
+        N(v) = run(rows(v))[1].N_star[1, 1]
+        @test N(1e-3u_b) ≈ N(u_b) / 10 rtol = 1e-3
+        @test N(1e-9u_b) < p.N_f && N(0.0) == 0
+        # time stepping gives the same state as the steady solve
+        mt, st = run(rows(0.0); steps = 20)
+        @test all(mt.chi .== 0)
+        @test st.N ≈ s.N rtol = 1e-6
+        # ice at rest: no channels; and no channel in a cell without water
+        m0, s0 = run(zeros(grid.Nx, grid.Ny))
+        gr = state.mask .== GROUNDED
+        @test all(m0.q[gr] .< m0.q_on[gr]) && all(m0.chi .== 0) && all(m0.N_inf[gr] .== p.N_f)
+        md = aguamenti_model(grid; u_b = 0.0, G = 0.0); sd = deepcopy(state); update_steady_state!(md, grid, sd)
+        @test all(md.chi .== 0) && all(md.q_on[gr] .> 0)
+    end
 
+    @testset "mixed beds: channels form when the sheet, the film and the canals are saturated" begin
+        D_s = 2e-3
+        # the canals are saturated when they are as wide as their spacing, whatever A, l_s and N_f
+        for Psi in (1.0, 10.0, 100.0, 1000.0), D in (5e-4, 2e-3, 1e-2)
+            for (q, A_) in ((p, A), (aguamenti_remake(p; l_s = 100.0), 1e-25))
+                N_c = canal_cover_pressure(q, A_, D)
+                @test canal_cover(q, N_c, A_, D) ≈ 1 rtol = 1e-12
+                @test canal_saturation_flux(q, Psi, D) ≈ canal_discharge(q, N_c, Psi, A_, D) / q.l_s rtol = 1e-12
+            end
+            @test onset_flux(p, 0.0, Psi, D) == onset_flux(p, Psi) == sheet_saturation_flux(p, Psi)
+            soft = film_saturation_flux(p, Psi) + canal_saturation_flux(p, Psi, D)
+            @test onset_flux(p, 0.3, Psi, D) ≈ 0.7 * sheet_saturation_flux(p, Psi) + 0.3 * soft rtol = 1e-14
+            @test onset_flux(aguamenti_remake(p; N_f = 1e5), 0.3, Psi, D) == onset_flux(p, 0.3, Psi, D)
+        end
+        # values quoted in the paper [m2/a] for kappa = 0.5: canals delay the onset on gentle slopes, not on steep ones
+        for (Psi, q) in ((10.0, 7.9e5), (100.0, 9.0e4), (1000.0, 6.3e4))
+            @test onset_flux(p, 0.5, Psi, D_s) * YR ≈ q rtol = 0.01
+        end
+        # a channel can be sustained at the onset flux: q_sn <= q_on (additive recurrence over the ranges)
+        lu(x, a, b) = a * (b / a)^x
+        ratio = maximum(1:2000) do n
+            k = 0.01 + 0.98aguamenti_draw(n, 1); Psi = lu(aguamenti_draw(n, 2), 1, 3000); u = lu(aguamenti_draw(n, 3), 1, 3000) / YR
+            A_ = lu(aguamenti_draw(n, 4), 1e-25, 5e-24); D = lu(aguamenti_draw(n, 5), 5e-4, 1e-2)
+            saddle_node_flux(p, k, Psi, u, A_, D)[1] / onset_flux(p, k, Psi, D)
+        end
+        @test ratio < 1
+        # the growth rate at the onset is that of a hard bed at its own onset, and it is 0 below
+        for k in (0.1, 0.5, 0.9), Psi in (10.0, 100.0, 1000.0)
+            q_on = onset_flux(p, k, Psi, D_s)
+            @test channel_growth_rate(p, q_on, Psi, q_on) ≈ channel_growth_rate(p, onset_flux(p, Psi), Psi) rtol = 1e-12
+            @test channel_growth_rate(p, 0.999q_on, Psi, q_on) == 0
+        end
+        # a model: the onset of every cell, and no channel while the canals carry the water that the sheet cannot carry
+        grid, state = aguamenti_margin()
+        m = aguamenti_model(grid; kappa = 0.5, G = 200.0, dissipation_melt = false); s = deepcopy(state); update_steady_state!(m, grid, s)
+        g = findall(state.mask .== GROUNDED)
+        @test all(m.q_on[c] == onset_flux(m.params, 0.5, m.Psi[c], m.D_s[c]) for c in g)
+        between = [c for c in g if sheet_saturation_flux(m.params, m.Psi[c]) <= m.q[c] < m.q_on[c]]
+        @test !isempty(between) && all(m.chi[between] .== 0)
+        @test all(c -> m.q_sn[c] <= m.q_on[c], g)
+    end
+
+    @testset "developing channels: a fraction chi of the developed flux, N continuous for every kappa" begin
+        FH = FastHydrology
+        p_i, D_s = 917 * 9.81 * 1500, 2e-3
+        chis = range(0, 1; length = 201)
+        for kappa in (0.0, 1e-3, 0.5), (Psi, fac) in ((100.0, 1.05), (100.0, 1.6), (10.0, 1.2), (1000.0, 1.2), (100.0, 0.9))
+            q = fac * onset_flux(p, kappa, Psi, D_s)
+            q_sn, N_sn = saddle_node_flux(p, kappa, Psi, u_b, A, D_s)
+            @test q_sn < q
+            root(chi) = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)[1]
+            N_0, N_1 = root(0.0), root(1.0)
+            Ns = root.(chis)
+            @test issorted(Ns) && Ns[1] == N_0 && Ns[end] == N_1 > 1e5
+            # both ends are limits: no jump when the channel starts or when it is developed
+            @test abs(root(1e-9) - N_0) < 1.0
+            @test root(1 - 1e-9) ≈ N_1 rtol = 1e-4
+            # water balance: the channel's share and the other elements carry q, unless the ice is uplifted
+            for chi in (0.1, 0.5, 0.9)
+                N = root(chi)
+                q_ch = FH.developing_channel_flux(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
+                @test q_ch ≈ chi * channel_discharge(p, N_1, Psi, A) / p.l_h rtol = 1e-12
+                if N > 0
+                    @test total_flux(p, N, 0.0, kappa, Psi, u_b, A, D_s) + (1 - kappa) * q_ch ≈ q rtol = 1e-8
+                else
+                    @test total_flux(p, p.N_lo, 0.0, kappa, Psi, u_b, A, D_s) + (1 - kappa) * q_ch <= q
+                end
+            end
+        end
+        # a trace of till changes nothing
+        q = 1.6onset_flux(p, 100.0)
+        for chi in (0.3, 0.7, 0.9, 0.99)
+            N = map((0.0, 1e-5)) do kappa
+                q_sn, N_sn = saddle_node_flux(p, kappa, 100.0, u_b, A, D_s)
+                regime_pressure(p, flux_balance_root(p, q, chi, kappa, 100.0, u_b, A, D_s, p_i, q_sn; N_sn)[1], p_i)[1]
+            end
+            @test N[1] ≈ N[2] rtol = 1e-2
+        end
+        # a model in time steps: N rises to its steady value as the channels grow, and the result does not hinge on dt
+        function grow(kappa, dt, t_end)
+            grid, state = aguamenti_margin()
+            m = aguamenti_model(grid; kappa, G = 200.0, dissipation_melt = false)
+            conv = true
+            for _ in 1:round(Int, t_end / dt)
+                step!(m, grid, state, dt); conv &= m.info.converged
+            end
+            return m, state, grid, conv
+        end
+        for kappa in (0.0, 1e-3)
+            m1, s1, _, c1 = grow(kappa, 1YR, 6YR); m2, s2, _, c2 = grow(kappa, 0.25YR, 6YR)
+            @test c1 && c2
+            dev = findall((0.05 .< m1.chi .< 0.95) .& (m1.q .>= m1.q_on) .& (s1.mask .== GROUNDED))
+            @test !isempty(dev)
+            @test maximum(abs, m1.chi[dev] .- m2.chi[dev]) < 0.05
+            @test maximum(abs, s1.N[dev] .- s2.N[dev]) < 0.1maximum(s1.N)
+            c = dev[1]
+            @test m1.q_ch[c] > 0
+        end
+    end
+
+    @testset "steady channel state: none in dry cells, none below the saddle node" begin
+        # q_on < q_sn: the channel that opens cannot be sustained
+        @test steady_channel_indicator(0.0, 0.7, 0.5, 1.0) == 0 && steady_channel_indicator(1.0, 0.7, 0.5, 1.0) == 0
+        @test steady_channel_indicator(0.0, 1.1, 0.5, 1.0) == 1
+        # no water, no channel, whatever the thresholds
+        @test steady_channel_indicator(1.0, 0.0, 0.0, 0.0) == 0
+        # cells without sliding and without water
+        grid, state = aguamenti_margin()
+        ub = fill(u_b, grid.Nx, grid.Ny); ub[1:3, :] .= 0
+        G = zeros(grid.Nx, grid.Ny); G[6:end, :] .= 0.1
+        cold = zeros(grid.Nx, grid.Ny); cold[8, 2] = 1       # a cold cell that receives water
+        for chi0 in (0.0, 1.0)
+            m = AguamentiHydroModel(grid, zeros(grid.Nx, grid.Ny), ub, fill(A, grid.Nx, grid.Ny), G, zeros(grid.Nx, grid.Ny); chi0, cold)
+            update_steady_state!(m, grid, state)
+            g = state.mask .== GROUNDED
+            dry = g .& (m.dry .!= 0)
+            @test dry[1, 1] && dry[8, 2] && m.q_in[8, 2] > 0
+            @test all(m.chi[dry] .== 0) && all(m.q_ch[dry] .== 0)
+            @test all(m.chi[g .& (m.q .< m.q_sn)] .== 0)
+        end
+        # a soft bed has no channels, whatever the initial state
+        m = AguamentiHydroModel(grid, ones(grid.Nx, grid.Ny), ub, fill(A, grid.Nx, grid.Ny), fill(5.0, grid.Nx, grid.Ny), zeros(grid.Nx, grid.Ny); chi0 = 1.0)
+        update_steady_state!(m, grid, state)
+        @test all(m.chi[state.mask .== GROUNDED] .== 0)
+        m.chi .= 1; step!(m, grid, state, YR)
+        @test all(m.chi[state.mask .== GROUNDED] .== 0)
+    end
+    @testset "steady state: dry cells with till take no grounding-line correction" begin
+        # ice near flotation, where Eq. (20) lowers N in every cell; no water in the upper half
+        grid, state = aguamenti_afloat(; hab = 60.0)
+        Nx, Ny = grid.Nx, grid.Ny
+        for kappa in (0.5, 1.0)
+            G = zeros(Nx, Ny); G[7:end, :] .= 0.5
+            m = AguamentiHydroModel(grid, fill(kappa, Nx, Ny), fill(u_b, Nx, Ny), fill(A, Nx, Ny), G, zeros(Nx, Ny); coupling_length_kamb86 = 0.0)
+            update_steady_state!(m, grid, state)
+            g = state.mask .== GROUNDED
+            dry, wet = findall(g .& (m.dry .!= 0)), findall(g .& (m.dry .== 0))
+            @test length(dry) == 6Ny && !isempty(wet)
+            @test all(m.N_wet[c] < 0.9 * till_bounds(p, m.p_i[c])[2] for c in dry)       # the correction would lower them
+            @test all(m.N_t[c] == till_bounds(p, m.p_i[c])[2] for c in dry)
+            @test all(state.N[c] ≈ (1 - kappa) * m.p_i[c] + kappa * min(m.N_t[c], m.p_i[c]) for c in dry)
+            @test all(state.N[c] == m.N_wet[c] for c in wet)                             # wet cells keep it
+            # and the state is steady: a step leaves it
+            N0 = copy(state.N)
+            step!(m, grid, state, YR)
+            @test all(state.N[c] ≈ N0[c] for c in dry)
+        end
+    end
+    @testset "dry cells: the mean of rock (p_i) and till (N_t) over the bed" begin
+        dn = FastHydrology.dry_effective_pressure
+        @test dn(0.0, NaN, 2e7) == 2e7 && dn(1.0, 1.5e6, 2e7) == 1.5e6 && dn(1.0, 3e7, 2e7) == 2e7
+        @test dn(0.25, 1.6e6, 2e7) ≈ 0.75 * 2e7 + 0.25 * 1.6e6
+        @test dn(1e-9, 1.6e6, 2e7) ≈ dn(0.0, 1.6e6, 2e7) rtol = 1e-8        # continuous for a trace of till
+        # a bed without water, in steady state and in steps, with both till exchanges: nothing moves
+        grid, state = aguamenti_margin()
+        g = findall(==(GROUNDED), state.mask)
+        for kappa in (1e-6, 0.3, 1.0), te in (FastHydrology.ImplicitTillExchange(), LaggedTillExchange())
+            m = aguamenti_model(grid; kappa, G = 0.0, till_exchange = te)
+            update_steady_state!(m, grid, state)
+            @test all(m.dry[g] .== 1)
+            N_max = [till_bounds(p, m.p_i[c])[2] for c in g]
+            @test m.N_t[g] == N_max
+            @test state.N[g] ≈ @. (1 - kappa) * m.p_i[g] + kappa * min(N_max, m.p_i[g])
+            N0 = copy(state.N)
+            for _ in 1:3
+                step!(m, grid, state, YR)
+                @test maximum(abs, m.demand[g]) <= 1e-20 && maximum(abs, m.mdot_t[g]) <= 1e-20      # the till is not drained towards p_i
+            end
+            @test m.N_t[g] ≈ N_max && state.N[g] ≈ N0[g]
+        end
+    end
+
+    @testset "review fixes" begin
         grid, state = aguamenti_margin()
         Nx, Ny = grid.Nx, grid.Ny
         # Dry cells of a mixed bed no longer flip between wet and dry within a step
@@ -606,7 +941,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         Nt0 = copy(mt.N_t)
         step!(mt, grid, state, YR)
         g = 1:Nx-1
-        @test mt.N_t[g, :] ≈ Nt0[g, :] .- mt.stiffness[g, :] .* mt.mdot_t[g, :] .* YR rtol = 1e-8
+        @test mt.N_t[g, :] ≈ till_stress_after_exchange.(Ref(p), Nt0[g, :], mt.mdot_t[g, :], YR, mt.h_t[g, :], mt.p_i[g, :]) rtol = 1e-12
 
         # The dissipation melt is q Psi >= 0, also in a hollow of the potential
         gridb, stateb = aguamenti_margin(bump = 30.0)
@@ -633,7 +968,8 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
     @testset "weighted routing (Eq. 26)" begin
         FH = FastHydrology
         @test aguamenti_model0(grid1).routing_potential isa GeometricRouting
-        @test WeightedRouting().gamma0 == 0.5 && WeightedRouting(0.2) == WeightedRouting(; gamma0 = 0.2)
+        @test_throws UndefKeywordError WeightedRouting()                  # no default strength of the feedback
+        @test WeightedRouting(0.2) == WeightedRouting(; gamma0 = 0.2)
         @test_throws ArgumentError WeightedRouting(-0.1)
         # gamma0 = 0 is GeometricRouting
         grid, sa = aguamenti_margin(bump = 20.0)
@@ -647,7 +983,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test sa.N == sb.N && mg.q == mw.q && mg.chi == mw.chi
         @test mw.info.routing_builds == 1 && mw.info.G_gamma == 0 && mw.info.clipped == 0
         # A step builds the graph once, from chi^(j) and N^(j-1); steady solves rebuild it every sweep
-        m = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(), max_iters = 200)
+        m = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5), max_iters = 200)
         # (here channels form in uplift and the graph cycles: it is held after max_iters ÷ 2 sweeps, the
         # fluxes and N then settle on the held graph, but the routing has not, so the solve reports that it
         # did not converge: res_route = 0.34 > rtol, against res_q, res_N ~ 1.6e-7)
@@ -657,7 +993,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test m.info.res_q <= m.rtol && m.info.res_N <= m.rtol
         @test all(isfinite, sb.N)
         # route_rtol: a held graph within route_rtol of the final N counts as converged (default 0: never)
-        @test WeightedRouting().route_rtol == 0 && WeightedRouting(; route_rtol = 0.5) == WeightedRouting(0.5, 0.5)
+        @test WeightedRouting(0.5).route_rtol == 0 && WeightedRouting(; gamma0 = 0.5, route_rtol = 0.5) == WeightedRouting(0.5, 0.5)
         @test_throws ArgumentError WeightedRouting(0.5, -0.1)
         _, st = aguamenti_margin(bump = 20.0)
         mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.5), max_iters = 200)
@@ -667,7 +1003,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.01), max_iters = 200)
         @test !FH.solve_aguamenti!(mt, grid, st, FH.SteadyMode())
         # route_qmin: res_route only over cells with q_in > route_qmin (default 0: every grounded cell)
-        @test WeightedRouting().route_qmin == 0 && WeightedRouting(; route_qmin = 1e-6) == WeightedRouting(0.5, 0.0, 1e-6)
+        @test WeightedRouting(0.5).route_qmin == 0 && WeightedRouting(; gamma0 = 0.5, route_qmin = 1e-6) == WeightedRouting(0.5, 0.0, 1e-6)
         @test_throws ArgumentError WeightedRouting(0.5, 0.0, -1.0)
         qcut = 0.5 * maximum(m.q_in)
         rp = WeightedRouting(0.5, 0.0, qcut)
@@ -675,7 +1011,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         k = (sb.mask .== GROUNDED) .& (abs.(m.q_in) .> qcut)
         @test FH.routing_residual(m, rp, grid, sb, FH.SteadyMode(), Ns) ≈ maximum(abs.(m.N_route[k] .- sb.N[k])) / Ns
         @test FH.routing_residual(m, WeightedRouting(0.5, 0.0, 0.0), grid, sb, FH.SteadyMode(), Ns) ==
-              FH.routing_residual(m, WeightedRouting(), grid, sb, FH.SteadyMode(), Ns)
+              FH.routing_residual(m, WeightedRouting(0.5), grid, sb, FH.SteadyMode(), Ns)
         # a threshold above every flux leaves no cell: the held graph counts as settled
         _, st = aguamenti_margin(bump = 20.0)
         mt = aguamenti_model0(grid; kappa = 0.3, G = 20.0, routing_potential = WeightedRouting(0.5, 0.0, 1e3), max_iters = 200)
@@ -683,7 +1019,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         @test mt.info.converged && mt.info.res_route == 0
         # with a weaker feedback the graph settles on the N it produces
         _, sc = aguamenti_margin(bump = 20.0)
-        mc = aguamenti_model0(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(), max_iters = 100)
+        mc = aguamenti_model0(grid; kappa = 0.3, G = 5.0, routing_potential = WeightedRouting(0.5), max_iters = 100)
         @test FH.solve_aguamenti!(mc, grid, sc, FH.SteadyMode())
         @test mc.info.converged && mc.info.routing_builds == mc.info.iters
         @test mc.routing_relaxation * mc.info.res_route <= mc.rtol
@@ -762,7 +1098,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             for c in findall(state.mask .== GROUNDED)
                 q = m.q[c]
                 chi = advance_channel_indicator(m.params, chi0[c], q, m.q_on[c], m.q_sn[c],
-                                                channel_growth_rate(m.params, q, m.Psi[c], m.abs_v_b[c]), N0[c], m.A_visc[c], dt)
+                                                channel_growth_rate(m.params, q, m.Psi[c], m.q_on[c]), N0[c], m.A_visc[c], dt)
                 @test m.chi[c] ≈ chi rtol = 1e-12 atol = 1e-14
             end
             @test m.chi_start == chi0 && m.N_lag == N0
@@ -828,7 +1164,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         Nmin = till_bounds(p, 0.0)[1]
         @test all(Nmin - 1e-9 .<= ml.N_t[1:Nx-1, :] .<= ml.p_i[1:Nx-1, :] .+ 1e-6)
         @test all(ml.freeze_deficit .>= 0)
-        # the till follows the exchange applied, Eq. (29): N_t^(j+1) = N_t^(j) - stiffness mdot_t dt
+        # the water the till has gained is the exchange applied, by the storage law
         for Nt_start in (1.5e6, 2e4)
             _, sl = aguamenti_margin()
             ml = aguamenti_model(grid; kappa = 1.0, k_t = 1e-14, N_t0 = Nt_start, G = 5.0, till_exchange = LaggedTillExchange())
@@ -840,7 +1176,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             for c in findall(sl.mask .== GROUNDED)
                 Nmin, Nmax = till_bounds(p, ml.p_i[c])
                 Nmin < ml.N_t[c] < Nmax || continue
-                @test ml.N_t[c] ≈ Nt0[c] - ml.stiffness[c] * ml.mdot_t[c] * dt rtol = 1e-10
+                @test FastHydrology.till_water_uptake(p, Nt0[c], ml.N_t[c] - Nt0[c], ml.h_t[c]) ≈ ml.mdot_t[c] * dt rtol = 1e-8
             end
         end
         # for short steps the two exchanges agree to first order: the lagged one relaxes the till towards
@@ -881,7 +1217,7 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
             grid, state = aguamenti_margin(16, 8; bump = 20.0)
             Nx, Ny = grid.Nx, grid.Ny
             kappa = [j <= 4 ? 0.0 : (j <= 6 ? 0.4 : 1.0) for i in 1:Nx, j in 1:Ny]
-            G = [j <= 4 ? 12.0 : 0.4 for i in 1:Nx, j in 1:Ny]
+            G = [j <= 4 ? 12.0 : j <= 6 ? 3.0 : 0.4 for i in 1:Nx, j in 1:Ny]      # enough for channels over the mixed bed
             mc = AguamentiHydroModel(grid, kappa, fill(100 / YR, Nx, Ny), fill(2.4e-24, Nx, Ny), G, zeros(Nx, Ny);
                                      k_t = 1e-15, N_t0 = 1.2e6, coupling_length_kamb86 = 0.0, till_exchange = ImplicitTillExchange(; chi = chiopt))
             for _ in 1:4
@@ -1002,42 +1338,42 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
     end
 
     @testset "v2 Appendix A3: hysteresis ratios q_h,sat/q_sn" begin
-        # The gradients 10, 100, 1000 Pa/m of Fig. 9b correspond to K = 1.6e9, 16, 1.6e-7 (K ~ Psi^-8) ...
+        # The gradients 10, 100, 1000 Pa/m of Fig. 9b correspond to K = 7.2e9, 72, 7.2e-7 (K ~ Psi^-8 K_h^-4; v2 used
+        # K24's K_h, 1.45 times larger, and quoted K = 1.6e9, 16, 1.6e-7 and ratios of 2.0, 240, 1.7 and 80) ...
         nu_of_K(K) = exp(FastHydrology.brent_root(x -> log(sn_K(exp(x))) - log(K), log(1e-2), log(1e2),
                                                   log(sn_K(1e-2)) - log(K), log(sn_K(1e2)) - log(K), 1e-14, 200))
-        for (Psi, K_v2, ratio_lam, ratio_re) in ((10.0, 1.6e9, 1.0, 1.0), (100.0, 16.0, 2.0, 1.7), (1000.0, 1.6e-7, 240.0, 80.0))
+        for (Psi, K_v2, ratio_lam, ratio_re) in ((10.0, 7.18e9, 1.0, 1.0), (100.0, 71.8, 1.72, 1.49), (1000.0, 7.18e-7, 145.5, 50.8))
             q_sat = sheet_saturation_flux(p_lam, Psi)
             K = channel_discharge(p_lam, N_star_h, Psi, A) / (p_lam.l_h * q_sat)
-            @test K ≈ K_v2 rtol = 0.02                       # 1.623e9, 16.23, 1.623e-7
-            # ... and to hysteresis ratios 1.0, 2.0 and 240 in the laminar limit (Eq. A3) ...
-            @test 1 / sn_J(nu_of_K(K)) ≈ ratio_lam rtol = 0.03     # 1.010, 2.047, 240.2
+            @test K ≈ K_v2 rtol = 0.02
+            # ... and to hysteresis ratios 1.0, 1.72 and 145.5 in the laminar limit (Eq. A3) ...
+            @test 1 / sn_J(nu_of_K(K)) ≈ ratio_lam rtol = 0.03
             q_sn, _ = saddle_node_flux(p_lam, 0.0, Psi, u_b, A, 2e-3)
             @test q_sat / q_sn ≈ 1 / sn_J(nu_of_K(K)) rtol = 1e-10
-            # ... reduced to 1.7 and 80 by the Reynolds correction (defaults, u_b = 100 m/a). The code gives
-            # 1.010, 1.722 and 83.4: the last is 4 % above v2's rounded 80 (regression values pinned).
+            # ... reduced to 1.5 and 51 by the Reynolds correction (defaults, u_b = 100 m/a; regression values pinned).
             q_sn, _ = saddle_node_flux(p, 0.0, Psi, u_b, A, 2e-3)
             @test sheet_saturation_flux(p, Psi) / q_sn ≈ ratio_re rtol = (Psi == 1000.0 ? 0.05 : 0.02)
-            @test sheet_saturation_flux(p, Psi) / q_sn ≈ Dict(10.0 => 1.009771, 100.0 => 1.721896, 1000.0 => 83.37205)[Psi] rtol = 1e-5
+            @test sheet_saturation_flux(p, Psi) / q_sn ≈ Dict(10.0 => 1.006737, 100.0 => 1.493815, 1000.0 => 50.83869)[Psi] rtol = 1e-5
         end
         # Channel growth time at onset for Psi = 1000 Pa/m: v2 quotes 0.2 a, the code gives 0.156 a
         # (22 % below; the element-library test accepts it at rtol 0.25). Pinned as a regression value.
-        @test 1 / channel_growth_rate(p, onset_flux(p, 1000.0, u_b), 1000.0, u_b) / YR ≈ 0.156365 rtol = 1e-5
+        @test 1 / channel_growth_rate(p, onset_flux(p, 1000.0), 1000.0) / YR ≈ 0.156365 rtol = 1e-5
     end
 
     @testset "v2 Sect. 3.6 / Fig. 9a: hard-bed bifurcation at Psi = 100 Pa/m, u_b = 100 m/a" begin
         Psi, p_i, D_s = 100.0, 1e7, 2e-3
         q_sat = sheet_saturation_flux(p, Psi)
         q_sn, N_sn = saddle_node_flux(p, 0.0, Psi, u_b, A, D_s)
-        q_on = onset_flux(p, Psi, u_b)
+        q_on = onset_flux(p, Psi)
         @test q_sat * YR ≈ 2e4 rtol = 0.15       # "2e4 m2/a" (code: 2.26e4)
-        @test q_sn * YR ≈ 1.3e4 rtol = 0.02      # "1.3e4 m2/a" (code: 1.311e4)
+        @test q_sn * YR ≈ 1.5e4 rtol = 0.02      # 1.5e4 m2/a (v2, with K24's K_h: 1.3e4)
         @test q_on == q_sat                      # q_Lambda lies above q_h,sat (Fig. 9 caption)
         @test critical_flux(p, Psi, u_b) > q_sat
-        @test 1 / channel_growth_rate(p, q_on, Psi, u_b) / YR ≈ 6 rtol = 0.05   # "1/Lambda_0 = 6 a" (code: 5.8)
-        # beyond q_h,sat the cell lies on the channelized branch "at about 1.6 MPa" (code: 1.633 MPa)
+        @test 1 / channel_growth_rate(p, q_on, Psi) / YR ≈ 6 rtol = 0.05   # "1/Lambda_0 = 6 a" (code: 5.8)
+        # beyond q_h,sat the cell lies on the channelized branch at about 1.46 MPa (v2, with K24's K_h: 1.6 MPa)
         N_ch, channelized = flux_balance_root(p, 1.0001q_sat, 1.0, 0.0, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
         @test channelized
-        @test N_ch ≈ 1.6e6 rtol = 0.03
+        @test N_ch ≈ 1.46e6 rtol = 0.01
         # The hysteresis loop (arrows of Fig. 9a), with the steady indicator of Eq. (21): the flux rises
         # from 0.5 q_sn to 1.5 q_h,sat and falls back.
         qs = q_sat .* exp10.(range(log10(0.5q_sn / q_sat), log10(1.5); length = 201))
@@ -1176,33 +1512,24 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         c = pt.rho_i * pt.L_w * u_b * pt.h_r / (pt.l_r * 100.0)
         @test critical_flux(pt, 100.0, u_b) ≈ 4c rtol = 1e-14
         @test critical_flux(pt, 100.0, u_b) ≈ 8 * critical_flux(p_lam, 100.0, u_b) rtol = 1e-8
-        @test onset_flux(pt, 100.0, u_b) == min(sheet_saturation_flux(pt, 100.0), 4c)
-        # a pressurized sheet channelizes above q_Lambda (slow sliding, so that q_Lambda < q_h,sat)
-        u_slow = 1e-3 * u_b
-        q_L = critical_flux(pt, 100.0, u_slow)
-        @test q_L < sheet_saturation_flux(pt, 100.0)
-        @test channel_growth_rate(pt, 0.9q_L, 100.0, u_slow) == 0
-        @test channel_growth_rate(pt, 1.1q_L, 100.0, u_slow) > 0
-        q = 1.1q_L; h = F.sheet_height_for_flux(pt, q, 100.0)
-        @test channel_growth_rate(pt, q, 100.0, u_slow) ≈
-              (q * 100.0 / 4 - pt.rho_i * pt.L_w * u_slow * pt.h_r / pt.l_r) / (pt.rho_i * pt.L_w * h) rtol = 1e-12
+        @test onset_flux(pt, 100.0) == sheet_saturation_flux(pt, 100.0) < critical_flux(pt, 100.0, u_b)
         # uplift: Lambda_0 = (5/4) q Psi/(rho_i L_w h_r), cavities as high as the obstacles (Part 1 Eq. 12a)
         q = 2 * sheet_saturation_flux(pt, 100.0)
-        @test channel_growth_rate(pt, q, 100.0, u_b) ≈ 1.25 * q * 100.0 / (pt.rho_i * pt.L_w * pt.h_r) rtol = 1e-12
+        @test channel_growth_rate(pt, q, 100.0) ≈ 1.25 * q * 100.0 / (pt.rho_i * pt.L_w * pt.h_r) rtol = 1e-12
         # at the onset (q_on = q_h,sat here) the sheet is saturated, h = h_r: Lambda_0 is finite and positive,
         # (5/4) q_on Psi/(rho_i L_w h_r), so channels grow at a finite rate (no 1/0 at q = q_sat)
         for Psi in (10.0, 100.0, 1000.0)
-            q_on = onset_flux(pt, Psi, u_b)
+            q_on = onset_flux(pt, Psi)
             @test q_on == sheet_saturation_flux(pt, Psi)
-            L0 = channel_growth_rate(pt, q_on, Psi, u_b)
+            L0 = channel_growth_rate(pt, q_on, Psi)
             @test isfinite(1 / L0) && L0 > 0
             @test L0 ≈ 1.25 * q_on * Psi / (pt.rho_i * pt.L_w * pt.h_r) rtol = 1e-12
         end
         # the saddle node exists and lies below the onset; type-stable evaluations
         q_sn, N_m = saddle_node_flux(pt, 0.0, 100.0, u_b, A, 2e-3)
-        @test 0 < q_sn < onset_flux(pt, 100.0, u_b)
+        @test 0 < q_sn < onset_flux(pt, 100.0)
         @inferred sheet_flux(pt, 1e5, 100.0, u_b, A)
-        @inferred channel_growth_rate(pt, 1e-3, 100.0, u_b)
+        @inferred channel_growth_rate(pt, 1e-3, 100.0)
         @inferred critical_flux(pt, 100.0, u_b)
         # a whole model with the turbulent law
         grid, state = aguamenti_margin()
@@ -1341,6 +1668,38 @@ aguamenti_logu(u, lo, hi) = lo * (hi / lo)^u
         f = mh.marine[gr]
         @test all(0 .<= f .<= 1) && any(f .> 0.5) && any(f .< 0.5)
         @test all(mh.N_inf[I] >= mh.N_wet[I] - 1e-6 for I in gr)
+    end
+
+    @testset "outlet shares follow the routing weights, not the number of outlet neighbours" begin
+        grid, state = aguamenti_margin()
+        gr = findall(==(GROUNDED), state.mask)
+        # a nunatak in the ice front, 1500 m high: next to grounded cells, but no water drains to it
+        mask = copy(state.mask); b = copy(state.b); h = copy(state.h)
+        i0 = grid.Nx - 1
+        mask[i0, 3] = LAND; b[i0, 3] = 1500.0; h[i0, 3] = 0.0
+        s = HydroState(grid, HydroMask(mask), h, b)
+        run(st; kw...) = (m = aguamenti_model(grid; kappa = 0.0, max_iters = 50, coupling_length_kamb86 = 0.0, kw...); update_steady_state!(m, grid, st); m)
+        for (scheme, qc) in ((Warner(), QFromFaceAverage()), (Warner(), QFromOutflow()), (Quinn(), QFromOutflow()),
+                             (GDSWarner(), QFromFaceAverage()), (GDSWarner(), QFromOutflow()))
+            m = run(s; routing_scheme = scheme, routing_options = (; q_conversion = qc))
+            g = findall(==(GROUNDED), s.mask)
+            @test all(m.marine[c] ≈ 1 for c in g if c[2] != 3)
+            # the share of every cell is that of the water it routes: the ocean gets marine-weighted melt
+            out = sum(m.marine[c] * m.mdot_total[c] for c in g) / p.rho_w * grid.dx * grid.dy
+            W = m.routing.routing_tape.w8
+            direct = sum(m.psi_out[c] * sum(W[d, c] for d in axes(W, 1)
+                         if checkbounds(Bool, s.mask, c + CartesianIndex(FastHydrology.ROUTE_OFFSETS[d])) &&
+                            s.mask[c + CartesianIndex(FastHydrology.ROUTE_OFFSETS[d])] == OCEAN; init = 0.0) for c in g)
+            @test out ≈ direct rtol = 1e-10
+        end
+        # two land outlets, one of them high: the bound is the potential of the one the water leaves by
+        mask = copy(state.mask); mask[end, :] .= LAND
+        b = copy(state.b); b[i0, 3] = 1500.0; mask[i0, 3] = LAND
+        sl = HydroState(grid, HydroMask(mask), h, b)
+        m = run(sl)
+        @test all(m.land_w[c] ≈ 1 for c in gr if sl.mask[c] == GROUNDED && c[2] != 3)
+        @test all(m.phi_land[i0, j] ≈ p.rho_w * p.g * b[end, j] for j in (2, 4))
+        @test all(m.phi_land[c] <= p.rho_w * p.g * maximum(b[sl.mask .== GROUNDED]) for c in gr if sl.mask[c] == GROUNDED && c[2] != 3)
     end
 
     @testset "K24 smoothing: 10 by default, off where the grid cannot resolve it" begin

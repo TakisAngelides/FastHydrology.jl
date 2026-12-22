@@ -235,11 +235,14 @@ tape's order (every cell after all the cells that drain into it); when the cell 
   `W/(dx dy)`; a freeze-on deficit (`W < 0`) is taken from the till down to `-release_max` (Eqs. 9b,
   27), and what remains is `freeze_deficit`. A cell left without water is dry.
 
+With `friction`, a [`CellFriction`](@ref), the cell's frictional heat is solved together with its outflow and
+its till exchange instead of being part of `mdot_b` as it is.
+
 `psi_out` is the outflow [m3/s], `mdot_t` the exchange [m/s] (positive into the till), `dry` 1 for dry
 or cold cells.
 """
 function replay_aguamenti_tape!(uptake, psi_out, mdot_t, dry, refreeze, freeze_deficit, mdot_b, release_max, cold, mask,
-                                tape::RoutingTape, Nx, Ny, dx, dy, rho_w)
+                                tape::RoutingTape, Nx, Ny, dx, dy, rho_w; friction = nothing)
     z = zero(eltype(psi_out))
     area = dx * dy
     @inbounds for j in 1:Ny, i in 1:Nx
@@ -255,6 +258,14 @@ function replay_aguamenti_tape!(uptake, psi_out, mdot_t, dry, refreeze, freeze_d
                 refreeze[ci, cj] = W / area
                 dry[ci, cj] = one(z)
                 psi_out[ci, cj] = z
+                continue
+            end
+            if friction !== nothing
+                # frictional heat at the N the cell gets: outflow, till exchange and N together
+                out, u, deficit = friction(ci, cj, W)
+                mdot_t[ci, cj] = u; freeze_deficit[ci, cj] = deficit
+                dry[ci, cj] = out > 0 ? z : one(z)
+                psi_out[ci, cj] = out
                 continue
             end
             u = uptake(ci, cj, W)
@@ -331,13 +342,13 @@ the till of [`TillUptake`](@ref) relaxes towards the `N` the cell gets.
   instead (the inflow faces left out), the till relaxed towards an `N` the cell never has, and a
   steady state was not a fixed point of a step (AIS: 174 wet cells whose till drifted by >10%).
 """
-@inline function uptake_flux_coefficients(::QFromOutflow, tu::TillUptake, i, j)
+@inline function uptake_flux_coefficients(::QFromOutflow, tu, i, j)
     r = tu.model.routing
     z = zero(tu.area)
     return z, z, @inbounds(one(z) / (r.corfac[i, j] + eps(z))), z
 end
 
-@inline function uptake_flux_coefficients(::QFromFaceAverage, tu::TillUptake, i, j)
+@inline function uptake_flux_coefficients(::QFromFaceAverage, tu, i, j)
     r, mask = tu.model.routing, tu.state.mask
     psi, w = r.psi_out, r.routing_tape.w8
     Nx, Ny = size(psi)
@@ -376,7 +387,7 @@ function (tu::TillUptake)(i, j, W)
     function N_of(u)
         out = max(W - u * tu.area, z)
         q = min(max(hypot(ax + bx * out, ay + by * out), q_min), q_max)
-        N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on, N_sn)
+        N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
         N_inf, _ = regime_pressure(p, N_star, p_i)
         return outlet_corrected_pressure(p, N_inf, h, b, marine, phi_land, z_sl)
     end
@@ -423,6 +434,187 @@ The till uptake functor `uptake(i, j, W)` the routing replay calls in every cell
 till_uptake(te::ImplicitTillExchange, model::AguamentiHydroModel, state::HydroState, mode::StepMode, area, dx = sqrt(area)) =
     TillUptake(model, state, uptake_chi(te.chi, model.workspace), mode.dt, mode.dH_dt, area, oftype(area, dx), model.routing.q_conversion)
 
+
+# The basal shear stress [Pa] of a sliding law at the effective pressure N of cell (i, j).
+@inline cell_tau_b(law::AbstractPressureDependentSlidingLaw, N, u_b, i, j) = calc_tau_b(law, N, u_b)
+@inline cell_tau_b(law::RegularizedCoulombFieldSlidingLaw, N, u_b, i, j) =
+    @inbounds law.c_till[i, j] * N * (u_b / (u_b + law.u0))^law.q
+@inline cell_tau_b(law::ShaktiRegularizedCoulombSlidingLaw, N, u_b, i, j) =
+    @inbounds law.C * N * (u_b / (u_b + abs(N)^law.n * law.lambda[i, j]))^law.inv_n
+
+"""
+$(TYPEDSIGNATURES)
+
+Water balance of one cell with the frictional heat at the `N` the cell gets. More outflow means a lower `N`, less
+friction and less melt, so with `S` the water of the cell from everything but this feedback, `F(N)` its frictional
+melt and `d(N)` the till exchange (at least `-release_max`),
+
+    S + F(N) - d(N) - out = 0,   N = N(q(out)),
+
+has at most one root `out > 0`: a *wet* cell. Otherwise nothing flows out, and the cell is
+
+- *dry*, if the bed freezes in spite of the friction (`freeze_deficit`), or if the till takes all its water. `N` is that
+  of [`dry_effective_pressure`](@ref) with the till at its end-of-step stress;
+- *partly wet*, if a wet bed would freeze (`S + F < 0`) and a dry bed would melt. The heat balance then keeps the bed
+  between the two, at the `N` where `S + F(N) - d(N) = 0`, between the wet value at `out = 0` and the dry one.
+
+`(cell)(i, j, W)` returns the outflow [m3/s], the till exchange and the freeze-on deficit [m/s], and sets `N_dry` and
+`partial` of the workspace. `W` holds the frictional heat at the `tau_b` of this sweep; only the difference is
+added here. For cell-centred friction this is exact in one sweep. With `StaggeredFriction` the neighbours'
+share follows with the Picard sweeps.
+"""
+struct CellFriction{M, ST, L, D, C, T}
+    model  ::M
+    state  ::ST
+    law    ::L
+    demand ::D     # d(i, j): the till data of the cell (see friction_till)
+    chi    ::C     # channel indicator the till exchange sees; the friction sees model.chi
+    area   ::T
+    dx     ::T
+end
+
+# Till of a cell in the balance of CellFriction: `d(N)`, the smallest exchange, and N_dry(u) for a given exchange u.
+struct SteadyTill end
+struct SteppedTill{E, TT, D}
+    exchange ::E
+    dt       ::TT
+    dH_dt    ::D
+end
+
+friction_till(model, ::SteadyMode) = SteadyTill()
+friction_till(model, mode::StepMode) = SteppedTill(model.till_exchange, mode.dt, mode.dH_dt)
+
+@inline function till_data(::SteadyTill, p, ws, i, j, kappa, p_i)
+    N_max = till_bounds(p, p_i)[2]
+    return (; coeffs = nothing, u_min = zero(p_i), N_t = N_max, fixed = zero(p_i))
+end
+@inline function till_data(t::SteppedTill, p, ws, i, j, kappa, p_i)
+    kappa > 0 || return (; coeffs = nothing, u_min = zero(p_i), N_t = p_i, fixed = zero(p_i))
+    dH = t.dH_dt === nothing ? zero(p_i) : @inbounds t.dH_dt[i, j]
+    c = @inbounds till_relax_coefficients(p, ws.N_t[i, j], t.dt, ws.h_t[i, j], ws.k_t[i, j], p_i, dH)
+    return (; coeffs = c, u_min = -c.release_max, N_t = @inbounds(ws.N_t[i, j]), fixed = @inbounds(ws.demand[i, j]))
+end
+
+@inline till_exchange_at(::SteadyTill, p, td, N) = zero(N)
+@inline till_exchange_at(t::SteppedTill, p, td, N) =
+    td.coeffs === nothing ? zero(N) : max(t.exchange isa LaggedTillExchange ? td.fixed : till_relax_to(p, td.coeffs, N)[2], td.u_min)
+
+@inline dry_pressure_after(::SteadyTill, p, td, kappa, u, p_i) = dry_effective_pressure(kappa, td.N_t, p_i)
+@inline dry_pressure_after(t::SteppedTill, p, td, kappa, u, p_i) = td.coeffs === nothing ? p_i :
+    dry_effective_pressure(kappa, till_stress_after_exchange(p, td.N_t, u, t.dt, td.coeffs.h_t, p_i, td.coeffs.dN_u), p_i)
+
+function (cf::CellFriction)(i, j, W)
+    model, state, law = cf.model, cf.state, cf.law
+    p, ws, r = model.params, model.workspace, model.routing
+    area, z = cf.area, zero(W)
+    @inbounds begin
+        kappa, p_i, Psi, D_s = ws.kappa[i, j], ws.p_i[i, j], ws.Psi[i, j], ws.D_s[i, j]
+        u_b, A, tau_sweep = r.abs_v_b[i, j], r.A_visc[i, j], r.tau_b[i, j]
+        chi, chi_till = ws.chi[i, j], cf.chi[i, j]
+        q_sn, N_sn = ws.q_sn[i, j], ws.N_sn[i, j]
+        h, b, z_sl, marine, phi_land = state.h[i, j], state.b[i, j], state.z_sl[i, j], ws.marine[i, j], ws.phi_land[i, j]
+        ws.partial[i, j] = z
+    end
+    ax, ay, bx, by = uptake_flux_coefficients(r.q_conversion, cf, i, j)
+    function wet_pressure(out, chi)
+        q = min(max(hypot(ax + bx * out, ay + by * out), r.q_min), r.q_max)
+        N_star, _ = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
+        return outlet_corrected_pressure(p, regime_pressure(p, N_star, p_i)[1], h, b, marine, phi_land, z_sl)
+    end
+    melt = area * u_b / (r.L_w * p.rho_w)
+    source(N) = W + melt * (cell_tau_b(law, N, u_b, i, j) - tau_sweep)
+    till = cf.demand
+    td = till_data(till, p, ws, i, j, kappa, p_i)
+    split = kappa > 0 && chi_till != chi && td.coeffs !== nothing
+    function balance(out)
+        N = wet_pressure(out, chi)
+        return source(N) - area * till_exchange_at(till, p, td, split ? wet_pressure(out, chi_till) : N) - out
+    end
+    # Most cells: secant steps from the outflow at the N of the last sweep. The balance decreases with the outflow,
+    # so a root out > 0 is the only one. What does not converge in a few steps goes through the bracketed search.
+    out = W - area * till_exchange_at(till, p, td, @inbounds(state.N[i, j]))
+    if out > 0
+        g, tol = balance(out), 2 * eps(one(W))^(3 // 4)      # that of the root N(q)
+        out_1, g_1 = out, g
+        for k in 1:5
+            if abs(g) <= tol * out
+                N = wet_pressure(out, chi)
+                return out, till_exchange_at(till, p, td, split ? wet_pressure(out, chi_till) : N), z
+            end
+            step = k == 1 ? g : g == g_1 ? z : -g * (out - out_1) / (g - g_1)
+            out_1, g_1 = out, g
+            out += step
+            (out > 0 && step != 0) || break
+            g = balance(out)
+        end
+    end
+    xtol = 4 * eps(one(W))
+    g0 = balance(z)
+    if g0 > 0
+        # wet: the outflow cannot exceed the melt at the overburden plus all the till can release
+        hi = source(max(p_i, wet_pressure(z, chi))) - area * td.u_min
+        g_hi, lo = balance(hi), hi * eps(one(W))
+        out = if g_hi >= 0
+            hi
+        else
+            # in log(out): N varies slowly with it, and the outflow can be a tiny remainder of the melt
+            g_lo = balance(lo)
+            g_lo <= 0 ? lo : exp(brent_root(x -> balance(exp(x)), log(lo), log(hi), g_lo, g_hi, xtol, p.root_iters; nonnegative = true))
+        end
+        if out > 0
+            N = wet_pressure(out, chi)
+            u = till_exchange_at(till, p, td, split ? wet_pressure(out, chi_till) : N)
+            # The water that is there at this N. It differs from the root only where N(q) jumps; elsewhere the root is
+            # the accurate one, since the outflow can be a tiny difference of friction and conduction.
+            left = source(N) - area * u
+            return (left - out > hi * sqrt(eps(one(W))) ? left : out), u, z
+        end
+    end
+    N_dry_at(u) = dry_pressure_after(till, p, td, kappa, u, p_i)
+    surplus(u) = source(N_dry_at(u)) / area - u         # decreases with u: more water in the till, less friction
+    u, s0 = td.u_min, surplus(td.u_min)
+    if s0 <= 0                                          # freezes in spite of the friction and the release of the till
+        @inbounds ws.N_dry[i, j] = N_dry_at(u)
+        return z, u, -s0
+    end
+    N_0 = wet_pressure(z, chi)
+    d_0 = till_exchange_at(till, p, td, split ? wet_pressure(z, chi_till) : N_0)
+    at(N) = source(N) - area * till_exchange_at(till, p, td, N)
+    s_0 = surplus(d_0)
+    s_0 <= 0 && (u = brent_root(surplus, u, d_0, s0, s_0, (d_0 - u) * xtol, p.root_iters))
+    N_1 = N_dry_at(s_0 <= 0 ? u : d_0)
+    if s_0 <= 0 && (source(N_0) >= 0 || at(N_1) <= 0)
+        # the till takes all the water of the dry bed. Not if a wet bed would freeze (source(N_0) < 0) where the
+        # dry one melts: the till then fills in a few steps, and the cell would go back and forth
+        @inbounds ws.N_dry[i, j] = N_1
+        return z, u, z
+    end
+    # Partly wet: between the wet value N_0 (it freezes) and the dry one N_1 (it melts).
+    g_0, g_1 = at(N_0), at(N_1)
+    N = g_0 >= 0 ? N_0 : g_1 <= 0 ? N_1 : brent_root(at, N_0, N_1, g_0, g_1, p_i * xtol, p.root_iters)
+    @inbounds ws.N_dry[i, j] = N
+    @inbounds ws.partial[i, j] = one(z)
+    return z, till_exchange_at(till, p, td, N), z
+end
+
+# Whether a solve uses CellFriction: a sliding law that depends on N, with sliding, unless the friction is lagged.
+solves_cell_friction(model::AguamentiHydroModel) =
+    !model.lagged_friction && model.routing.sliding_law isa AbstractPressureDependentSlidingLaw
+
+# The largest flux [m2/s] one cell can feed by its own fixed and frictional melt or freezing.
+function cell_melt_flux(model::AguamentiHydroModel, grid, state)
+    r, m = model.routing, zero(eltype(model.q_in))
+    @inbounds for j in 1:grid.Ny, i in 1:grid.Nx
+        state.mask[i, j] == GROUNDED && (m = max(m, abs(r.mdot_fixed[i, j]), r.Q_b[i, j] / r.L_w))
+    end
+    return m / model.params.rho_w * max(grid.dx, grid.dy)
+end
+
+cell_friction(model::AguamentiHydroModel, state, mode, area, dx) = solves_cell_friction(model) ?
+    CellFriction(model, state, model.routing.sliding_law, friction_till(model, mode),
+                 model.till_exchange isa ImplicitTillExchange && mode isa StepMode ? uptake_chi(model.till_exchange.chi, model.workspace) : model.workspace.chi,
+                 area, oftype(area, dx)) : nothing
+
 "The channel indicator array the uptake of [`ImplicitTillExchange`](@ref) holds, see [`AbstractUptakeChi`](@ref)."
 uptake_chi(::StepStartChi, ws) = ws.chi_start
 uptake_chi(::LatestChi, ws) = ws.chi
@@ -436,7 +628,7 @@ $(TYPEDSIGNATURES)
 
 Onset flux `q_on`, saddle-node flux `q_sn` and its pressure `N_sn` of every grounded cell (Sect. 3.6);
 `q_on = Inf`, `q_sn = N_sn = 0` where no channel can form (`kappa = 1`, or `channels = false`).
-They depend on the gradient, sliding speed, rate factor and bed only, not on `q` or `N`, so they are
+They depend on the gradient, sliding speed, rate factor, bed and till grain size only, not on `q` or `N`, so they are
 computed once per solve (and again in [`N_from_ub!`](@ref), for the new sliding speed) rather than
 in every sweep and every till-uptake evaluation.
 """
@@ -456,7 +648,7 @@ function channel_thresholds_column!(j, ws, p::AguamentiParams, r, state, Nx)
             continue
         end
         Psi, u_b = ws.Psi[i, j], r.abs_v_b[i, j]
-        ws.q_on[i, j] = onset_flux(p, Psi, u_b)
+        ws.q_on[i, j] = onset_flux(p, kappa, Psi, ws.D_s[i, j])
         q_sn, N_sn = saddle_node_flux(p, kappa, Psi, u_b, r.A_visc[i, j], ws.D_s[i, j])
         ws.q_sn[i, j] = q_sn; ws.N_sn[i, j] = N_sn
     end
@@ -499,19 +691,20 @@ function update_flux_balance!(model::AguamentiHydroModel, grid::AbstractHydroGri
 end
 
 # The channel indicator of a cell for the flux balance (see update_flux_balance!).
-@inline balance_chi(::Nothing, p, ws, r, i, j, q, q_on, q_sn, Psi, u_b, A) = @inbounds ws.chi[i, j]
+@inline balance_chi(::Nothing, p, ws, r, i, j, q, q_on, q_sn, Psi, A) = @inbounds ws.chi[i, j]
 
-@inline function balance_chi(::SteadyMode, p, ws, r, i, j, q, q_on, q_sn, Psi, u_b, A)
-    # from the indicator held before the solve, not the previous sweep's (path independence)
-    @inbounds chi = ws.chi[i, j] = steady_channel_indicator(ws.chi_start[i, j], q, q_on, q_sn)
+@inline function balance_chi(::SteadyMode, p, ws, r, i, j, q, q_on, q_sn, Psi, A)
+    # from the indicator held before the solve, not the previous sweep's (path independence), at the routed
+    # flux as in a step: 0 in a dry cell, which has no channel
+    @inbounds chi = ws.chi[i, j] = steady_channel_indicator(ws.chi_start[i, j], r.q[i, j], q_on, q_sn)
     return chi
 end
 
-@inline function balance_chi(mode::StepMode, p, ws, r, i, j, q, q_on, q_sn, Psi, u_b, A)
+@inline function balance_chi(mode::StepMode, p, ws, r, i, j, q, q_on, q_sn, Psi, A)
     @inbounds begin
         q_r = r.q[i, j]                     # the routed flux, 0 in a dry cell (no interfacial water)
         chi = ws.chi[i, j] = advance_channel_indicator(p, ws.chi_start[i, j], q_r, q_on, q_sn,
-                                                       channel_growth_rate(p, q_r, Psi, u_b), ws.N_lag[i, j], A, mode.dt)
+                                                       channel_growth_rate(p, q_r, Psi, q_on), ws.N_lag[i, j], A, mode.dt)
     end
     return chi
 end
@@ -538,10 +731,10 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
         q_on, q_sn = ws.q_on[i, j], ws.q_sn[i, j]       # per solve, update_channel_thresholds!
         # Lambda0: a diagnostic, the opening rate at the flux of the balance (q_in). The indicator itself is
         # advanced at the routed flux r.q (balance_chi), which is q_in in a wet cell and 0 in a dry one.
-        Lambda0 = (kappa < 1 && p.channels) ? channel_growth_rate(p, q, Psi, u_b) : z
-        chi = kappa < 1 ? balance_chi(chi_mode, p, ws, r, i, j, q, q_on, q_sn, Psi, u_b, A) : ws.chi[i, j]
+        Lambda0 = (kappa < 1 && p.channels) ? channel_growth_rate(p, q, Psi, q_on) : z
+        chi = kappa < 1 ? balance_chi(chi_mode, p, ws, r, i, j, q, q_on, q_sn, Psi, A) : (ws.chi[i, j] = z)    # no channels over till
 
-        N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing = q >= q_on,
+        N_star, channelized = flux_balance_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn;
                                                 N_sn = ws.N_sn[i, j])
         N_inf, regime = regime_pressure(p, N_star, p_i)
         N = outlet_corrected_pressure(p, N_inf, state.h[i, j], state.b[i, j], ws.marine[i, j], ws.phi_land[i, j],
@@ -552,8 +745,10 @@ function flux_balance_column!(j, model, p::AguamentiParams, r, state, Nx, chi_mo
         ws.Lambda0[i, j] = Lambda0
         Ne = max(N, p.N_lo)
         ws.q_h[i, j]   = kappa < 1 ? sheet_flux(p, Ne, Psi, u_b, A) : z
-        # the channel flux: chi Q_h/l_h on the channelized branch, and the fraction chi of a closing channel
-        ws.q_ch[i, j]  = (kappa < 1 && channelized) ? chi * channel_discharge(p, Ne, Psi, A) / p.l_h : z
+        # the channel flux: that of a developing channel is a fraction of its developed flux; otherwise chi Q_h/l_h at N
+        ws.q_ch[i, j]  = !(kappa < 1 && channelized) ? z :
+                         (chi < 1 && q >= q_sn) ? developing_channel_flux(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn = ws.N_sn[i, j]) :
+                         chi * channel_discharge(p, Ne, Psi, A) / p.l_h
         ws.q_s[i, j]   = kappa > 0 ? film_flux(p, Ne, Psi, u_b, A) : z
         ws.q_can[i, j] = kappa > 0 ? canal_discharge(p, Ne, Psi, A, D_s) / p.l_s : z
     end
@@ -562,21 +757,32 @@ end
 
 
 """
+    dry_effective_pressure(kappa, N_t, p_i)
+
+Effective pressure of a grid cell without water at the interface [Pa], the mean over the two parts of its
+bed: `(1 - kappa) p_i + kappa min(N_t, p_i)`. Rock without water carries the full weight of the ice, `p_i`;
+till carries its effective stress `N_t`. It is `p_i` on a hard bed (`kappa = 0`, where `N_t` is undefined and
+not read), `min(N_t, p_i)` on a soft bed, and continuous in `kappa`.
+"""
+@inline dry_effective_pressure(kappa, N_t, p_i) =
+    kappa > 0 ? (one(kappa) - kappa) * p_i + kappa * min(N_t, p_i) : p_i
+
+"""
 $(TYPEDSIGNATURES)
 
 `state.N` (the sliding pressure `N_slide` of Eq. 24b) from the flux-balance pressure `model.N_wet`:
-`N` in wet cells, the dry value `min(N_t, p_i)` in dry or cold cells, 0 off the grounded mask. A dry
-or cold cell of a hard bed (`kappa = 0`) takes `p_i`: a user decision consistent with Eq. (24b), which
-does not distinguish the beds -- with no till, `N_t` is undefined and taken as `p_i` (the bound
-`N_max <= p_i` of a till at its densest state). This `state.N` is the `N^(j-1)` of the next step (the
+`N` in wet cells, [`dry_effective_pressure`](@ref) in dry or cold cells, 0 off the grounded mask. This `state.N` is the `N^(j-1)` of the next step (the
 creep of Eq. 21, the weighted routing of Eq. 26a, the lagged exchange of Eq. 28b), so water arriving
-at a dry cell sees the pore pressure of its till. With `equilibrate_till` (steady state) the till is
-first put in equilibrium with the interface, `N_t = N_wet` clipped to the bounds of Eq. (18). Also sets
-`state.W`.
+at a dry cell sees the `N` its bed had. The till of a dry cell holds its own pore pressure, not this mean:
+the lagged exchange of Eq. (28b) uses `model.N_lag_t`. With `equilibrate_till` (steady state) the till is
+first put in equilibrium with the interface, `N_t = N_wet` clipped to the bounds of Eq. (18). In a dry or
+cold cell, whose interface holds no water, any `N_t` is steady, and the till is taken at its densest state,
+`N_max`, without the grounding-line correction or the bound of a land outlet. Also sets `state.W`.
 """
 function update_sliding_pressure!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::HydroState, equilibrate_till::Bool)
     p, ws, r = model.params, model.workspace, model.routing
     z = zero(eltype(state.N))
+    with_friction = solves_cell_friction(model)          # N of dry and partly wet cells found with the friction
     @inbounds for j in 1:grid.Ny, i in 1:grid.Nx
         if state.mask[i, j] != GROUNDED
             state.N[i, j] = z; state.W[i, j] = z
@@ -585,16 +791,20 @@ function update_sliding_pressure!(model::AguamentiHydroModel, grid::AbstractHydr
         p_i = ws.p_i[i, j]
         if equilibrate_till
             N_min, N_max = till_bounds(p, p_i)
-            # A temperate cell under freeze-on (a deficit the till would supply) drains its till to the
-            # residual content, N_max, as a step does (Eqs. 9b, 27); it has no interfacial water to equilibrate with.
-            ws.N_t[i, j] = (ws.cold[i, j] == 0 && ws.freeze_deficit[i, j] > 0) ? N_max : clamp(ws.N_wet[i, j], N_min, N_max)
+            # Without water at the interface any N_t is steady: the densest state, N_max, is taken (also the
+            # state to which a step drains the till of a temperate cell under freeze-on, Eqs. 9b, 27).
+            # The water of a partly wet cell is at its N, like that of a wet cell.
+            partly = with_friction && ws.partial[i, j] != 0
+            ws.N_t[i, j] = partly ? clamp(ws.N_dry[i, j], N_min, N_max) :
+                           ws.dry[i, j] != 0 ? N_max : clamp(ws.N_wet[i, j], N_min, N_max)
         end
         kappa = ws.kappa[i, j]
         if ws.dry[i, j] != 0
-            N = kappa > 0 ? min(ws.N_t[i, j], p_i) : p_i
+            N = with_friction && ws.cold[i, j] == 0 ? ws.N_dry[i, j] : dry_effective_pressure(kappa, ws.N_t[i, j], p_i)
             state.N[i, j] = N
             state.W[i, j] = z
-            ws.regime[i, j] = ws.cold[i, j] != 0 ? AGUAMENTI_COLD : AGUAMENTI_DRY
+            ws.regime[i, j] = ws.cold[i, j] != 0 ? AGUAMENTI_COLD :
+                              with_friction && ws.partial[i, j] != 0 ? AGUAMENTI_PARTLY_WET : AGUAMENTI_DRY
         else
             N = ws.N_wet[i, j]
             state.N[i, j] = N
@@ -612,11 +822,9 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Per-cell till coefficients of a step (Eqs. 27-29): the undrained increment `dN_u`, the stiffness
-`eta_w h_t/(2 k_t T_t)` of Eq. (29) at the stress the step starts from, the most water the till can
-release before it reaches its densest state, `release_max = (theta - theta_min) h_t / dt` (Eqs. 9b, 27;
-`theta_min` the water content at `N_max`), and the exchange the till asks for, `demand` (see
-[`AbstractTillExchange`](@ref)).
+Per-cell till coefficients of a step (Eqs. 27-29): the undrained increment `dN_u`, the most water the till
+can release before it reaches its densest state `N_max`, `release_max` (Eqs. 9b, 27, by the storage law, see
+[`till_relax`](@ref)), and the exchange the till asks for, `demand` (see [`AbstractTillExchange`](@ref)).
 Cold and off-mask cells, and hard beds, exchange nothing. A steady solve has no exchange.
 """
 function update_till_storage!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::HydroState, mode::StepMode)
@@ -627,7 +835,6 @@ function update_till_storage!(model::AguamentiHydroModel, grid::AbstractHydroGri
             ws.demand[i, j] = z
             ws.release_max[i, j] = z
             ws.dN_u[i, j] = z
-            ws.stiffness[i, j] = z
             continue
         end
         dH = mode.dH_dt === nothing ? z : mode.dH_dt[i, j]
@@ -635,7 +842,6 @@ function update_till_storage!(model::AguamentiHydroModel, grid::AbstractHydroGri
         ws.demand[i, j] = till_demand(te, p, c, ws, i, j)
         ws.release_max[i, j] = c.release_max
         ws.dN_u[i, j] = c.dN_u
-        ws.stiffness[i, j] = c.stiffness
     end
     return nothing
 end
@@ -647,7 +853,7 @@ update_till_storage!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state:
 # diagnostic: the implicit uptake is solved in the replay), or Eq. (28b) at N^(j-1).
 @inline till_demand(::ImplicitTillExchange, p, c, ws, i, j) = @inbounds till_relax_to(p, c, ws.N_wet[i, j])[2]
 @inline till_demand(::LaggedTillExchange, p, c, ws, i, j) =
-    @inbounds till_lagged_exchange(p, c, ws.N_lag[i, j])
+    @inbounds till_lagged_exchange(p, c, ws.N_lag_t[i, j])
 
 
 """
@@ -669,7 +875,7 @@ not a fixed point of Eq. (26).
 
 `chi^(j)` (`model.chi_start`) and `N^(j-1)` (`model.N_lag`) are the channel indicator and `state.N` the
 solve starts from: the sliding pressure `N_slide` of the previous solve (Eq. 24b, see
-[`update_sliding_pressure!`](@ref): `min(N_t, p_i)` on a dry or cold cell, `p_i` on a hard bed); on
+[`update_sliding_pressure!`](@ref)); on
 the first step, whatever `state.N` holds (the initial condition; 0 for a fresh `HydroState`, so no creep
 closure, no routing correction, and a lagged till that loosens: call [`update_steady_state!`](@ref)
 first). In a steady solve it is not used except as the starting `N` of the routing (the fixed point
@@ -687,6 +893,8 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
     # The state the solve starts from: chi^(j) and N^(j-1).
     model.chi_start .= model.chi
     model.N_lag .= state.N
+    # the pressure the till saw last: its own where the cell was dry (nothing to exchange with), else N
+    @. model.N_lag_t = ifelse((model.dry != 0) & (model.kappa > 0), min(model.N_t, model.p_i), state.N)
 
     # Supply: geometric potential, overburden, the routing graph when it is fixed over the solve, and the
     # gradient the elements use (A2).
@@ -695,7 +903,8 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
     setup_routing!(model, model.routing_potential, grid, state, mode)
     update_channel_thresholds!(model, grid, state)
 
-    # Basal stress at the N the solve starts from (lagged friction), or at every sweep's N below.
+    # Basal stress at the N the solve starts from (lagged friction), or at every sweep's N below (the cells
+    # then add the difference to the N they get, CellFriction).
     model.lagged_friction && update_tau_b!(r, state, r.sliding_law)
     info.dissipation_held = false
     info.res_diss = NaN
@@ -724,13 +933,18 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
         # Routing with the till exchange bounded by the water available (Eqs. 8-9, 27).
         update_till_storage!(model, grid, state, mode)
         tape = r.routing_tape
-        tape.valid || record_routing_tape!(tape, r, grid, state)
+        if !tape.valid
+            record_routing_tape!(tape, r, grid, state)
+            # the outlet shares below need the routing weights, which GDSWarner routes without
+            r.routing_scheme isa GDSWarner && !needs_face_fluxes(r) && compute_routing_weights!(r, grid, state)
+        end
         marine_fraction!(model.marine, tape, state.mask, n_directions(r.routing_scheme), grid.Nx, grid.Ny)
         p.land_outlet && land_outlet_potential!(model.phi_land, model.land_w, tape, state.mask, state.b, p.rho_w * p.g,
                                                 n_directions(r.routing_scheme), grid.Nx, grid.Ny)
         uptake = till_uptake(model.till_exchange, model, state, mode, area, grid.dx)
         replay_aguamenti_tape!(uptake, r.psi_out, model.mdot_t, model.dry, model.refreeze, model.freeze_deficit, r.mdot_total,
-                               model.release_max, model.cold, state.mask, tape, grid.Nx, grid.Ny, grid.dx, grid.dy, p.rho_w)
+                               model.release_max, model.cold, state.mask, tape, grid.Nx, grid.Ny, grid.dx, grid.dy, p.rho_w;
+                               friction = cell_friction(model, state, mode, area, grid.dx))
         update_q_from_psi_out!(r, grid, state)
         # A dry or cold cell has no interfacial water (the face-averaged q would still see its inflow). The
         # flux balance keeps the routed flux, so the till of a dry cell keeps relaxing towards the pressure
@@ -746,6 +960,8 @@ function solve_aguamenti!(model::AguamentiHydroModel, grid::AbstractHydroGrid, s
         update_sliding_pressure!(model, grid, state, mode isa SteadyMode)
 
         q_scale = max(masked_max_abs(grid, r.q, state.mask), eps(eltype(r.q)))
+        # where friction and conduction balance, hardly any water flows: compare with the melt of one cell instead
+        solves_cell_friction(model) && (q_scale = max(q_scale, cell_melt_flux(model, grid, state)))
         N_scale = max(masked_max_abs(grid, state.N, state.mask), eps(eltype(state.N)))
         res_N = masked_max_abs_diff(grid, state.N, model.N_prev, state.mask) / N_scale
         res_q = masked_max_abs_diff(grid, r.q, model.q_prev, state.mask) / q_scale
@@ -830,12 +1046,13 @@ function step!(model::AguamentiHydroModel, grid::AbstractHydroGrid, state::Hydro
     p, ws = model.params, model.workspace
     @inbounds for j in 1:grid.Ny, i in 1:grid.Nx
         state.mask[i, j] == GROUNDED || continue
-        # Till: advanced with the bounded exchange and the undrained increment (Eq. 29).
+        # Till: advanced with the undrained increment and the bounded exchange, by the storage law (Eq. 29).
         if ws.cold[i, j] == 0 && ws.kappa[i, j] > 0
-            ws.N_t[i, j] = till_from_exchange(p, ws.N_t[i, j], ws.mdot_t[i, j], mode.dt, ws.stiffness[i, j], ws.p_i[i, j],
-                                              ws.dN_u[i, j])
-            # a dry cell slides on the till at its end-of-step stress (Eq. 24b)
-            ws.dry[i, j] != 0 && (state.N[i, j] = min(ws.N_t[i, j], ws.p_i[i, j]))
+            ws.N_t[i, j] = till_stress_after_exchange(p, ws.N_t[i, j], ws.mdot_t[i, j], mode.dt, ws.h_t[i, j], ws.p_i[i, j],
+                                                      ws.dN_u[i, j])
+            # a dry cell slides on its bed with the till at its end-of-step stress (Eq. 24b)
+            # (with CellFriction it already has it)
+            ws.dry[i, j] != 0 && !solves_cell_friction(model) && (state.N[i, j] = dry_effective_pressure(ws.kappa[i, j], ws.N_t[i, j], ws.p_i[i, j]))
         end
     end
     return nothing
@@ -846,36 +1063,23 @@ end
 $(TYPEDSIGNATURES)
 
 `marine[i, j]`: the fraction of grounded cell `(i, j)`'s routed water that leaves the ice at an `OCEAN`
-outlet, from the routing tape (0 off the grounded cells). A cell's own outflow leaves the ice in the
-fraction `1 - sum(w)` of its tape transfers; that share goes to its `LAND` and `OCEAN` neighbours among
-the routing scheme's `ndirs` directions, split by their number (a cell with no outlet neighbour is a sink
-and sends nothing out). The share it passes to grounded neighbours reaches the ocean as theirs does:
+outlet, from the routing (0 off the grounded cells). The share a cell sends out directly is the sum of the
+routing weights `tape.w8` towards its `OCEAN` neighbours (0 for a neighbour that lies higher and receives
+no water, and for a sink). The share it passes to grounded neighbours reaches the ocean as theirs does:
 the tape is replayed downstream first, `marine[src] += w * marine[dst]`.
 """
 function marine_fraction!(marine, tape::RoutingTape, mask, ndirs, Nx, Ny)
     T = eltype(marine)
+    W = tape.w8
     fill!(marine, zero(T))
-    @inbounds for k in eachindex(tape.w)       # marine <- share to grounded neighbours
-        si = tape.src_i[k]
-        si == 0 && continue
-        marine[si, tape.src_j[k]] += tape.w[k]
-    end
-    @inbounds for j in 1:Ny, i in 1:Nx
-        if mask[i, j] != GROUNDED
-            marine[i, j] = zero(T)
-            continue
-        end
-        n_ocean = n_outlet = 0
+    @inbounds for j in 1:Ny, i in 1:Nx         # the cell's own outflow to its OCEAN neighbours
+        mask[i, j] == GROUNDED || continue
         for d in 1:ndirs
             di, dj = ROUTE_OFFSETS[d]
             ni, nj = i + di, j + dj
-            in_domain(ni, nj, Nx, Ny) || continue
-            m = mask[ni, nj]
-            m == OCEAN && (n_ocean += 1)
-            (m == OCEAN || m == LAND) && (n_outlet += 1)
+            (in_domain(ni, nj, Nx, Ny) && mask[ni, nj] == OCEAN) || continue
+            marine[i, j] += W[d, i, j]
         end
-        out = clamp(one(T) - marine[i, j], zero(T), one(T))
-        marine[i, j] = n_outlet > 0 ? out * n_ocean / n_outlet : zero(T)
     end
     @inbounds for k in reverse(eachindex(tape.w))   # downstream first: a dst is final before it is read
         si = tape.src_i[k]
@@ -894,37 +1098,26 @@ have, and `land_w[i, j]` the fraction of its routed water that does (`phi_land =
 Water drains to an outlet only from a potential at least the outlet's, `rho_w g B_out` at a `LAND` cell
 (atmospheric pressure), and it passes a grounded cell `d` on the way only at `p_w >= 0`, i.e. at a
 potential of at least `rho_w g B_d` and of what `d` itself must reach. So a cell's bound is the mean over
-its land-bound water of `rho_w g B_out` (its own outflow, split among its outlet neighbours as in
+its land-bound water of `rho_w g B_out` (its own outflow, by the routing weights as in
 [`marine_fraction!`](@ref)) and of `max(rho_w g B_d, phi_land[d])` (what it passes to grounded `d`).
 The tape is replayed downstream first: a cell's completion marker comes, in reverse, after every transfer
 it makes and before every transfer it receives.
 """
 function land_outlet_potential!(phi_land, land_w, tape::RoutingTape, mask, b, rho_w_g, ndirs, Nx, Ny)
     T = eltype(phi_land)
+    W8 = tape.w8
     fill!(land_w, zero(T))
-    @inbounds for k in eachindex(tape.w)       # land_w <- share to grounded neighbours
-        si = tape.src_i[k]
-        si == 0 && continue
-        land_w[si, tape.src_j[k]] += tape.w[k]
-    end
+    fill!(phi_land, zero(T))
     @inbounds for j in 1:Ny, i in 1:Nx       # the cell's own outflow: share and potential of its LAND outlets
-        phi_land[i, j] = zero(T)
-        if mask[i, j] != GROUNDED
-            land_w[i, j] = zero(T)
-            continue
-        end
-        n_outlet, n_land, s = 0, 0, zero(T)
+        mask[i, j] == GROUNDED || continue
         for d in 1:ndirs
             di, dj = ROUTE_OFFSETS[d]
             ni, nj = i + di, j + dj
-            in_domain(ni, nj, Nx, Ny) || continue
-            m = mask[ni, nj]
-            m == LAND && (n_land += 1; s += rho_w_g * b[ni, nj])
-            (m == OCEAN || m == LAND) && (n_outlet += 1)
+            (in_domain(ni, nj, Nx, Ny) && mask[ni, nj] == LAND) || continue
+            w = W8[d, i, j]
+            land_w[i, j] += w
+            phi_land[i, j] += w * rho_w_g * b[ni, nj]    # weighted sum, normalised at the marker
         end
-        out = clamp(one(T) - land_w[i, j], zero(T), one(T))
-        land_w[i, j] = n_outlet > 0 ? out * n_land / n_outlet : zero(T)
-        phi_land[i, j] = n_outlet > 0 ? out * s / n_outlet : zero(T)    # weighted sum, normalised at the marker
     end
     @inbounds for k in reverse(eachindex(tape.w))
         di, dj, si = tape.dst_i[k], tape.dst_j[k], tape.src_i[k]

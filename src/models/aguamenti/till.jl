@@ -4,9 +4,10 @@
 
 # Till reservoir (Sect. 3.5): a local reservoir described by its effective stress N_t, a storage law
 # e(N_t) (Eq. 18) and an exchange rate with the interface (Eq. 19). Scalar functions, used per cell by
-# the time step (solve.jl). The time integration follows Eqs. (27)-(29) of the v2_fix manuscript: N_t
-# is the prognostic variable, advanced exactly over the step towards N_t^dagger (Eqs. 28a-b), the
-# exchange is its step average (Eq. 28c), and a bounded exchange advances N_t through Eq. (29).
+# the time step (solve.jl). N_t is the prognostic variable, advanced over the step towards N_t^dagger
+# (Eqs. 28a-b of the v2_fix manuscript). The exchange is the water the till takes up between the stresses at the
+# start and the end of the step, by the storage law that Eqs. (19a)-(19c) imply (till_water_uptake), and a bounded
+# exchange advances N_t through the inverse of that law, so the water exchanged is conserved for any step.
 
 
 """
@@ -75,6 +76,27 @@ till_exchange_rate(p::AguamentiParams, N_t, N, h_t, k_t) = 2 * k_t * (N_t - N) /
 """
 $(TYPEDSIGNATURES)
 
+Water taken up by the till [m] when the exchange with the interface changes its effective stress from `N_a` to
+`N_a + dN`: `(h_t/B) ln[(1 + e(N_a + dN))/(1 + e(N_a))]`, with `e` the void ratio of Eq. (18a). The time integral of the
+exchange rate Eq. (19a) along Eq. (19b), whatever the path of `N` and the duration, since `T_t` (Eq. 19c) depends on
+`N_t` only. (A function of the change `dN`, so that no digits are lost in a step much shorter than `T_t`.)
+"""
+till_water_uptake(p::AguamentiParams, N_a, dN, h_t) =
+    h_t / p.B * log1p(-p.C_t * log1p(dN / N_a) / (1 + till_void_ratio(p, N_a)))
+
+"""
+$(TYPEDSIGNATURES)
+
+Effective stress of a till at `N_a` after it has taken up the water `w` [m]: the inverse of
+[`till_water_uptake`](@ref), `1 + e = (1 + e(N_a)) exp(B w/h_t)`.
+"""
+till_stress_after_uptake(p::AguamentiParams, N_a, w, h_t) =
+    N_a * exp(-(1 + till_void_ratio(p, N_a)) / p.C_t * expm1(p.B * w / h_t))
+
+
+"""
+$(TYPEDSIGNATURES)
+
 Advance the till effective stress over `dt` towards the interfacial `N`, Eqs. (28a)-(28c), and return
 `(N_t_new, demand, dN_u, stiffness)`:
 
@@ -82,13 +104,14 @@ Advance the till effective stress over `dt` towards the interfacial `N`, Eqs. (2
    changing ice load, with `T_t` (Eq. 19c) at the stress `N_t` the step starts from;
 2. `N_t_new = N_t^dagger + (N_t - N_t^dagger) exp(-dt/T_t)` (Eq. 28b), the exact solution of Eq. (19b)
    for `N`, `T_t` and `dH_dt` held over the step, so stable for any `dt`;
-3. `demand = 2 k_t/(eta_w h_t) [(N_t^dagger - N) + (N_t - N_t^dagger) T_t/dt (1 - exp(-dt/T_t))]`, the
-   exchange of Eq. (19a) averaged over the step (Eq. 28c), positive into the till [m/s];
-4. `N_t_new` clipped to the bounds of Eq. (18).
+3. `N_t_new` clipped to the bounds of Eq. (18);
+4. `demand`, the exchange averaged over the step, positive into the till [m/s]: the water taken up from the stress
+   after the undrained increment, `N_t + dN_u`, to `N_t_new` ([`till_water_uptake`](@ref)) over `dt`.
 
-`dN_u = (1 - B) rho_i g dH_dt dt` is the undrained increment and `stiffness = eta_w h_t / (2 k_t T_t)`
-[Pa/m] the change of `N_t` per metre of water exchanged, so that an exchange limited by the bounds of
-Eqs. (9), (27) advances the till with [`till_from_exchange`](@ref), Eq. (29). The interfacial `N` is
+`dN_u = (1 - B) rho_i g dH_dt dt` is the undrained increment, which exchanges no water; it is taken before the
+exchange, an error of first order in `dt` that vanishes for `dH_dt = 0`. An exchange limited by the bounds of
+Eqs. (9), (27) advances the till with [`till_stress_after_exchange`](@ref). `stiffness = eta_w h_t / (2 k_t T_t)`
+[Pa/m] is the change of `N_t` per metre of water at the start of the step. The interfacial `N` is
 clipped to the till bounds before Eq. (28a), so that the till never asks for water it cannot hold.
 """
 function till_relax(p::AguamentiParams, N_t, N, dt, h_t, k_t, p_i, dH_dt)
@@ -99,25 +122,22 @@ end
 
 # The parts of `till_relax` that do not depend on the interfacial N: bounds, the stress the step starts
 # from (in its bounds: the overburden, and so N_max, may have changed), the consolidation time and the
-# relaxation factor over the step, the shift of N_t^dagger and the undrained increment (Eq. 28a), the
-# step-average factor T_t/dt (1 - exp(-dt/T_t)) and the rate 2 k_t/(eta_w h_t) of Eq. (28c), the
-# stiffness of Eq. (29), and the most water the till can release, (theta - theta_min) h_t/dt (Eq. 27),
-# with theta_min the water content at N_max.
+# relaxation factor over the step, the step-average factor T_t/dt (1 - exp(-dt/T_t)), the undrained increment
+# (Eq. 28a) and the stress N_u after it, the stiffness at N_0, and the most water the till can release, the one
+# that brings it from N_u to its densest state N_max.
 @inline function till_relax_coefficients(p::AguamentiParams, N_t, dt, h_t, k_t, p_i, dH_dt)
     N_min, N_max = till_bounds(p, p_i)
     N_0 = clamp(N_t, N_min, N_max)
     T_t = till_consolidation_time(p, N_0, h_t, k_t)
     x = dt / T_t
-    decay = exp(-x)
-    avg = -expm1(-x) / x                         # T_t/dt (1 - exp(-dt/T_t)), -> 1 for dt << T_t
+    relax = -expm1(-x)                            # 1 - exp(-dt/T_t)
+    avg = relax / x                               # -> 1 for dt << T_t
     drive = (1 - p.B) * p.rho_i * p.g * dH_dt     # rate of the undrained response [Pa/s]
-    dN_dag = drive * T_t                          # N_t^dagger - N, Eq. (28a)
     dN_u = drive * dt
-    rate = 2 * k_t / (p.eta_w * h_t)
-    stiffness = 1 / (rate * T_t)                  # eta_w h_t / (2 k_t T_t), Eq. (29)
-    theta_0 = till_water_content(p, N_0)
-    release_max = max(theta_0 - till_water_content(p, N_max), zero(theta_0)) * h_t / dt
-    return (; N_min, N_max, N_0, T_t, decay, avg, dN_dag, dN_u, rate, stiffness, release_max, dt)
+    N_u = clamp(N_0 + dN_u / 2, N_min, N_max)     # half of it before the exchange, half after
+    stiffness = p.eta_w * h_t / (2 * k_t * T_t)
+    release_max = -till_water_uptake(p, N_u, N_max - N_u, h_t) / dt
+    return (; N_min, N_max, N_0, N_u, T_t, relax, avg, dN_u, stiffness, release_max, h_t, dt)
 end
 
 """
@@ -125,24 +145,24 @@ $(TYPEDSIGNATURES)
 
 One step of Eq. (28b) without bounds: `N_t^dagger + (N_t - N_t^dagger) decay`, with `decay = exp(-dt/T_t)`
 and `N_t^dagger = N + dN_dag` (Eq. 28a). The exact solution of Eq. (19b) for `N`, `T_t` and `dH_dt` held
-over the step, so stable for any `dt`. The building block of [`till_relax`](@ref); exposed for tests of
-the reservoir alone (Appendix A4).
+over the step, so stable for any `dt`. [`till_relax`](@ref) takes the same step, written as a change of `N_t`;
+this form is kept for tests of the reservoir alone (Appendix A4).
 """
 @inline function till_exponential_step(N_t, N, decay, dN_dag = zero(N_t))
     N_dag = N + dN_dag
     return N_dag + (N_t - N_dag) * decay
 end
 
-# `(N_new, demand)` of `till_relax` towards the interfacial `N`, from its coefficients: Eqs. (28b), (28c).
+# `(N_new, demand)` of `till_relax` towards the interfacial `N`, from its coefficients: Eq. (28b) as the change dN
+# from N_u (N_t^dagger itself is huge for dt << T_t), and the water that makes it.
 @inline function till_relax_to(p::AguamentiParams, c, N)
     N_target = clamp(N, c.N_min, c.N_max)
-    N_new = till_exponential_step(c.N_0, N_target, c.decay, c.dN_dag)
-    N_dag = N_target + c.dN_dag
-    demand = c.rate * (c.dN_dag + (c.N_0 - N_dag) * c.avg)
-    return clamp(N_new, c.N_min, c.N_max), demand
+    dN = (N_target - c.N_0) * c.relax + c.dN_u * (c.avg - 1) + (c.N_0 + c.dN_u / 2 - c.N_u)
+    dN = clamp(dN, c.N_min - c.N_u, c.N_max - c.N_u)
+    return clamp(c.N_u + dN + c.dN_u / 2, c.N_min, c.N_max), till_water_uptake(p, c.N_u, dN, c.h_t) / c.dt
 end
 
-# The exchange of Eq. (28c) towards the interfacial `N` (that of the previous step for
+# The step-averaged exchange towards the interfacial `N` (that of the previous step for
 # `LaggedTillExchange`), from the coefficients of `till_relax`.
 @inline till_lagged_exchange(p::AguamentiParams, c, N) = till_relax_to(p, c, N)[2]
 
@@ -151,11 +171,13 @@ end
 $(TYPEDSIGNATURES)
 
 The till effective stress after exchanging `exchange` [m/s, positive into the till] over `dt`, starting
-from `N_t`, Eq. (29): `N_t - stiffness exchange dt + dN_u`, with `stiffness = eta_w h_t/(2 k_t T_t)`
-(see [`till_relax`](@ref)) and `dN_u = (1 - B) rho_i g dH` the undrained increment, clipped to the
-bounds of Eq. (18). With the unbounded exchange of Eq. (28c) it is the Eq. (28b) value.
+from `N_t`: the undrained increment `dN_u = (1 - B) rho_i g dH`, then the water `exchange dt` by the storage law
+([`till_stress_after_uptake`](@ref)), clipped to the bounds of Eq. (18). With the unbounded exchange of
+[`till_relax`](@ref) it is the Eq. (28b) value.
 """
-function till_from_exchange(p::AguamentiParams, N_t, exchange, dt, stiffness, p_i, dN_u = zero(N_t))
+function till_stress_after_exchange(p::AguamentiParams, N_t, exchange, dt, h_t, p_i, dN_u = zero(N_t))
     N_min, N_max = till_bounds(p, p_i)
-    return clamp(clamp(N_t, N_min, N_max) - stiffness * exchange * dt + dN_u, N_min, N_max)
+    N_u = clamp(clamp(N_t, N_min, N_max) + dN_u / 2, N_min, N_max)
+    N_u = clamp(till_stress_after_uptake(p, N_u, exchange * dt, h_t), N_min, N_max)
+    return clamp(N_u + dN_u / 2, N_min, N_max)
 end

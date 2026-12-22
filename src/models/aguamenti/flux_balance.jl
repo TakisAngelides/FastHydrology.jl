@@ -15,6 +15,7 @@ const AGUAMENTI_UPLIFT       = 2    # no root, or N* <= N_f: N = min(N_f, p_i) (
 const AGUAMENTI_PRESSURIZED  = 3    # N_f < N* < p_i
 const AGUAMENTI_FREE_SURFACE = 4    # N* >= p_i: partly filled cavities, N = p_i
 # Code 5 (till-strength cap N = F_b c_0) was retired with the v3 bounds (Eq. 19) and is no longer produced.
+const AGUAMENTI_PARTLY_WET   = 6    # neither a wet nor a dry bed balances the frictional heat: N where the balance closes (CellFriction)
 
 
 # Bisection for the root of a monotone f on [lo, hi] in log space; `f(lo)` and `f(hi)` have opposite signs.
@@ -208,9 +209,15 @@ or above the overburden (only `min(p_i, N*)` enters Eq. 22a).
 The active branch (Sect. 3.6, Fig. 7), with `q_tot(N; chi) = (1 - kappa)(q_h + chi Q_h/l_h) +
 kappa (q_s + Q_s/l_s)`:
 
-- **channelized** (`chi > 0` and `q >= q_sn`, the channel can be sustained): the larger root of
-  `q_tot(N; chi) = q`, on which `q_tot` increases;
-- **closing** (`0 < chi`, `q < q_sn` and not developing, so that `chi` decays by creep, Eq. 21): v2
+- **channelized** (`chi = 1` and `q >= q_sn`, a developed channel): the larger root `N_1` of
+  `q_tot(N; 1) = q`, on which `q_tot` increases;
+- **developing** (`0 < chi < 1` and `q >= q_sn`): the channel carries the fraction `chi` of the flux of the
+  developed channel, `chi Q_h(N_1)/l_h` ([`developing_channel_flux`](@ref FastHydrology.developing_channel_flux)), and
+  the other elements the rest: `q_tot(N; 0) = q - (1 - kappa) chi Q_h(N_1)/l_h`. The channel flux does not depend on
+  `N`, so there is at most one root, which rises continuously from the sheet root (`chi = 0`) to `N_1` (`chi = 1`) for
+  any `kappa`. Over a hard bed the cell stays in the uplift regime (`N* = 0`) until the channel carries the water that
+  the sheet cannot carry. (With `chi Q_h(N)`, the upper root would be the highest for the smallest channel.)
+- **closing** (`0 < chi` and `q < q_sn`, so that `chi` decays by creep, Eq. 21): v2
   Sect. 3.6, "for intermediate values of chi, the channels are developing or closing, and they
   contribute a fraction of their steady flux to Eq. (20)". `q_tot(N; chi)` with the current `chi`;
   its minimum `q_m(chi)` (at `N_m(chi)`) falls with `chi`, from `q_sn` at `chi = 1`. While
@@ -222,43 +229,49 @@ kappa (q_s + Q_s/l_s)`:
 - **sheet** (no channel, `channels = false`, or a bed without channels): the root of the distributed
   and canal terms alone (`q_tot(N; chi = 0)`), which is strictly decreasing (Appendix D4).
 
-`developing` marks a channel that is growing (`q >= q_on`) and has not yet reached `chi_dev`. While
-channels develop from the uplift regime the cell stays in the uplift regime (`N* = 0`, so `N = N_f`): v2 Sect. 3.4.1
-("the grid cell is in the uplift regime until channels carry the excess"), Sect. 3.8 ("the ice is
-uplifted and channels develop, at the rate Lambda_0 ..., after which the grid cell lies on the
-channelized branch") and the captions of Figs. 7 and A1. This rule, rather than the Sect. 3.6
-"fraction of their steady flux", governs developing channels here; the fraction applies to closing
-ones. Developing from a pressurized sheet (onset at `q_Lambda < q_h,sat`), the root uses the current
-`chi` but is capped at the root of the developed channel (`chi = 1`), so a young channel never raises
-`N` above the value of a developed one. A steady state (`chi` in `{0, 1}` outside the bistable band,
+A steady state (`chi` in `{0, 1}` outside the bistable band,
 see [`steady_channel_indicator`](@ref)) has no closing cells.
 """
-function flux_balance_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; developing::Bool = false,
-                           N_sn = nothing)
+function flux_balance_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn = nothing)
     z = zero(q)
     p_i > p.N_lo || return z, false
-    iters = p.root_iters
     # the developed channel's minimum (q_sn, N_sn) is the same for every flux: reused when the caller has it
     sn = N_sn === nothing ? nothing : (N_sn, q_sn)
     if p.channels && chi > 0 && kappa < 1 && q >= q_sn
-        if developing && chi < p.chi_dev
-            # A channel still developing from the uplift regime keeps the cell in the uplift regime (N* = 0, Sect. 3.6)
-            total_flux(p, p.N_lo, z, kappa, Psi, u_b, A, D_s) <= q && return z, true
-            # From a pressurized sheet: the root with the current chi, but never above the developed channel's
-            N_c = channelized_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i)
-            N_1 = channelized_root(p, q, one(chi), kappa, Psi, u_b, A, D_s, p_i; minimum = sn)
-            return (N_c == 0 ? N_1 : min(N_c, N_1)), true
-        end
-        return channelized_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = chi == 1 ? sn : nothing), true
-    elseif p.channels && chi > 0 && kappa < 1 && !developing
+        chi == 1 && return channelized_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = sn), true
+        # A developing channel: the other elements carry the water that it does not carry yet
+        q_ch = developing_channel_flux(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
+        return distributed_root(p, q - (1 - kappa) * q_ch, kappa, Psi, u_b, A, D_s, p_i), true
+    elseif p.channels && chi > 0 && kappa < 1
         # A closing channel: the fraction chi of its flux, on the sheet side of the minimum of q_tot(N; chi)
         return closing_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = chi == 1 ? sn : nothing), true
     else
-        f = N -> total_flux(p, N, z, kappa, Psi, u_b, A, D_s)
-        f(p.N_lo) <= q && return z, false         # flux above saturation: no pressurized state (uplift)
-        f(p_i) >= q && return p_i, false          # root at or above p_i (free surface)
-        return log_flux_root(f, q, p.N_lo, p_i, iters), false
+        return distributed_root(p, q, kappa, Psi, u_b, A, D_s, p_i), false
     end
+end
+
+
+# Root of the distributed and canal terms alone, q_tot(N; chi = 0) = q, which decreases with N: 0 if q is above
+# saturation (no pressurized state, uplift), p_i if the root is at or above p_i (free surface).
+function distributed_root(p::AguamentiParams, q, kappa, Psi, u_b, A, D_s, p_i)
+    z = zero(q)
+    q > 0 || return p_i
+    f = N -> total_flux(p, N, z, kappa, Psi, u_b, A, D_s)
+    f(p.N_lo) <= q && return z
+    f(p_i) >= q && return p_i
+    return log_flux_root(f, q, p.N_lo, p_i, p.root_iters)
+end
+
+
+"""
+$(TYPEDSIGNATURES)
+
+Flux `chi Q_h(N_1) / l_h` (per unit width of the hard bed) of a developing channel, `0 < chi < 1` and `q >= q_sn`: the
+fraction `chi` of the flux that the channel carries once developed, at the root `N_1` of `q_tot(N; chi = 1) = q`.
+"""
+function developing_channel_flux(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn = nothing)
+    N_1 = channelized_root(p, q, one(chi), kappa, Psi, u_b, A, D_s, p_i; minimum = N_sn === nothing ? nothing : (N_sn, q_sn))
+    return chi * channel_discharge(p, N_1, Psi, A) / p.l_h
 end
 
 
@@ -388,6 +401,8 @@ $(TYPEDSIGNATURES)
 
 Steady state of Eq. (21) for a cell, keeping the hysteresis: a channel forms where the flux reaches
 the onset flux (`chi = 1` for `q >= q_on`), disappears where it cannot be sustained (`chi = 0` for
-`q < q_sn`), and the current `chi` is kept in the bistable band between.
+`q < q_sn`), and the current `chi` is kept in the bistable band between. The saddle node is tested first: a
+channel that opened below `q_sn` would close again. Without water (`q = 0`, also where `q_on = q_sn = 0`)
+there is no channel.
 """
-steady_channel_indicator(chi, q, q_on, q_sn) = q >= q_on ? one(chi) : q < q_sn ? zero(chi) : chi
+steady_channel_indicator(chi, q, q_on, q_sn) = (q < q_sn || iszero(q)) ? zero(chi) : q >= q_on ? one(chi) : chi

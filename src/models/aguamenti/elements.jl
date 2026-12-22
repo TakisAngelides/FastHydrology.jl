@@ -90,7 +90,7 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     f       ::T   # Darcy-Weisbach friction factor
     alpha   ::T   # flow-law exponent of the cross-sectional area
     beta    ::T   # flow-law exponent of the gradient
-    K_h     ::T   # channel conductivity K, from f (semicircular conduit, as in K24)
+    K_h     ::T   # channel conductivity K, from f: sqrt(8 sqrt(pi/2) / ((pi + 2) rho_w f)) (semicircular channel)
     l_h     ::T   # channel spacing [m]
     # Canal
     l_s     ::T   # canal spacing [m]
@@ -111,7 +111,6 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     N_hi    ::T   # upper end of the search interval of the saddle-node minimum [Pa]
     root_iters ::Int  # cap on function evaluations of the per-cell Brent root finders (flux balance, till uptake); 2x for the saddle-node minimum
     chi_min ::T   # a decaying channel indicator below this is set to 0
-    chi_dev ::T   # a growing channel indicator at or above this counts as a developed channel (Sect. 3.6)
     # Options
     sheet_law ::SL    # flow law of the sheet and the film (AbstractSheetLaw)
     channels  ::Bool  # false: no channels (chi = 0, no onset, no channelized branch; Table B2, experiment (a))
@@ -304,7 +303,7 @@ $(TYPEDSIGNATURES)
 Cover pressure `N_c` of Eq. (16): the effective pressure at which canals are as wide as their spacing,
 `N_c = [k_can (h_can Psi)^(3/2) / (rho_i L_w c_e A l_s)]^(1/n)`, with the canal floor stress
 `h_can Psi = S_c (rho_s - rho_w) g D_s` fixed by the Shields threshold (Eq. 16b), so `N_c` does not depend
-on `Psi`. Below `N_c` the canals would merge (`canal_cover > 1`). Diagnostic only; `N_cover` in Thomas
+on `Psi`. Below `N_c` the canals would merge (`canal_cover > 1`). `N_cover` in Thomas
 Gregov's `aguamenti.py`.
 """
 function canal_cover_pressure(p::AguamentiParams, A, D_s)
@@ -321,6 +320,19 @@ Eq. (16), with `N_c` from [`canal_cover_pressure`](@ref). Diagnostic only; `cana
 `aguamenti.py`.
 """
 canal_cover(p::AguamentiParams, N, A, D_s) = (canal_cover_pressure(p, A, D_s) / N)^p.n
+
+
+"""
+$(TYPEDSIGNATURES)
+
+Saturation flux of the canals per unit width of till, `Q_s(N_c) / l_s = k_can h_can^(3/2) Psi^(1/2)`: the flux of
+canals as wide as their spacing (`N = N_c`, [`canal_cover_pressure`](@ref)), i.e. of a layer of water of depth `h_can`
+over the whole till. It depends on the gradient and on the grain size, not on `A`, `l_s` or the floor `N_f`.
+"""
+function canal_saturation_flux(p::AguamentiParams, Psi, D_s)
+    h = canal_depth(p, Psi, D_s)
+    return p.k_can * h * sqrt(h * Psi)
+end
 
 
 """
@@ -350,8 +362,9 @@ Flux `q_Lambda` above which a pressurized sheet is unstable (Eq. C7 of Part 1): 
 `phi_2(q) q = rho_i L_w u_b h_r / (l_r Psi)`, with `phi_2` of the sheet law (`growth_factors`). In the
 laminar limit (`phi_2 = 2`) this is Hewitt's (2011) `rho_i L_w u_b h_r / (2 l_r Psi)`; for the
 turbulent law (`phi_2 = 1/4`) it is eight times that. Matches `q_Lambda` in Thomas Gregov's
-`aguamenti.py`. Enters the onset flux `q_on = min(q_h,sat, q_Lambda)` (Eq. 13), where it matters only
-for very slow sliding.
+`aguamenti.py`. A diagnostic, not used by the solve: `q_Lambda` lies above `q_h,sat`, i.e. the sheet is stable
+until it is saturated, except for very slow sliding (`u_b` below about 0.2 m/a at 100 Pa/m, 6 m/a at 1000 Pa/m), which
+[`onset_flux`](@ref) neglects.
 """
 function critical_flux(p::AguamentiParams, Psi, u_b)
     c = p.rho_i * p.L_w * u_b * p.h_r / (p.l_r * Psi)
@@ -373,31 +386,37 @@ critical_flux(p::AguamentiParams, law::TurbulentSheetLaw, c) = c / growth_factor
 """
 $(TYPEDSIGNATURES)
 
-Onset flux of channelization, Eq. (15): `q_on = min(q_h,sat, q_Lambda)`.
+Onset flux of channelization over a bed of till fraction `kappa`:
+`q_on = (1 - kappa) q_h,sat + kappa (q_s,sat + q_can,sat)`, with the saturation fluxes of the sheet, the film and the
+canals ([`sheet_saturation_flux`](@ref), [`film_saturation_flux`](@ref), [`canal_saturation_flux`](@ref)). Channels
+form when all the elements are saturated and can no longer carry the water; until then the film and the canals take the
+water that the sheet cannot carry. Without `kappa` and `D_s`, the hard-bed value `q_on = q_h,sat`.
+
+It does not depend on the sliding speed, so it stays finite where the ice does not slide (`u_b = 0`, e.g. the grid cell
+at an ice divide). There the cavities carry the water at `N* = 0`, the limit of `N*` for `u_b -> 0`, so `N = N_f` over a
+hard bed. The instability of a pressurized sheet below saturation (`q > q_Lambda`, [`critical_flux`](@ref)) is
+neglected.
 """
-onset_flux(p::AguamentiParams, Psi, u_b) = min(sheet_saturation_flux(p, Psi), critical_flux(p, Psi, u_b))
+onset_flux(p::AguamentiParams, Psi) = sheet_saturation_flux(p, Psi)
+
+function onset_flux(p::AguamentiParams, kappa, Psi, D_s)
+    kappa > 0 || return onset_flux(p, Psi)
+    return (1 - kappa) * sheet_saturation_flux(p, Psi) + kappa * (film_saturation_flux(p, Psi) + canal_saturation_flux(p, Psi, D_s))
+end
 
 
 """
 $(TYPEDSIGNATURES)
 
-Local growth rate `Lambda_0` [1/s] of channelizing perturbations of a sheet carrying the flux `q`
-(Eq. 14a, Appendix D1). The sheet height is that of the flux alone, `h(q)` of Eq. (11a). Below the
-saturation flux (pressurized sheet, `h < h_r`) `Lambda_0 rho_i L_w h = phi_2 q Psi - rho_i L_w u_b h_r / l_r`;
-at or above it (uplift) the sliding and creep terms vanish and `Lambda_0 = 3 phi_1 q Psi / (rho_i L_w h_r)`
-(Eq. 12a of the Part 1 manuscript: the cavities are as high as the obstacles, App. C2). `phi_1`, `phi_2` are those of the sheet law
-(`growth_factors`). Clipped at 0 (no growth). The branch is chosen on `q >= q_h,sat` (the uplift
-condition) rather than on the recomputed `h(q) >= h_r`, which round-off can put on either side at
-`q = q_h,sat = q_on`.
+Growth rate `Lambda_0` [1/s] of channels, `3 phi_1 q_h Psi / (rho_i L_w h_r)`, with `q_h` the flux of the saturated
+(uplifted) sheet, whose cavities are as high as the obstacles and on which neither the sliding nor the creep acts; 0
+below the onset flux `q_on`, where the sheet is stable (see [`onset_flux`](@ref)). Over a hard bed `q_h` is the routed
+flux `q`. Over a mixed bed the elements are saturated at `q_on`, and the water above it is shared in proportion:
+`q_h = q_h,sat q / q_on`. `phi_1` is that of the sheet law (`growth_factors`).
 """
-function channel_growth_rate(p::AguamentiParams, q, Psi, u_b)
-    q > 0 || return zero(q)
-    h = sheet_height_for_flux(p, q, Psi)
-    phi1, phi2 = growth_factors(p, p.sheet_law, q)
-    rho_L = p.rho_i * p.L_w
-    if q < saturation_flux(p, p.sheet_law, p.h_r, Psi)
-        return max(zero(q), (phi2 * q * Psi - rho_L * u_b * p.h_r / p.l_r) / (rho_L * min(h, p.h_r)))
-    else
-        return 3 * phi1 * q * Psi / (rho_L * p.h_r)
-    end
+function channel_growth_rate(p::AguamentiParams, q, Psi, q_on = onset_flux(p, Psi))
+    q >= q_on || return zero(q)
+    q_h = q * (sheet_saturation_flux(p, Psi) / q_on)
+    phi1, _ = growth_factors(p, p.sheet_law, q_h)
+    return 3 * phi1 * q_h * Psi / (p.rho_i * p.L_w * p.h_r)
 end
