@@ -454,7 +454,7 @@ melt and `d(N)` the till exchange (at least `-release_max`),
 has at most one root `out > 0`: a *wet* cell. Otherwise nothing flows out, and the cell is
 
 - *dry*, if the bed freezes in spite of the friction (`freeze_deficit`), or if the till takes all its water. `N` is that
-  of [`dry_effective_pressure`](@ref) with the till at its end-of-step stress;
+  of `dry_effective_pressure` with the till at its end-of-step stress;
 - *partly wet*, if a wet bed would freeze (`S + F < 0`) and a dry bed would melt. The heat balance then keeps the bed
   between the two, at the `N` where `S + F(N) - d(N) = 0`, between the wet value at `out = 0` and the dry one.
 

@@ -113,9 +113,15 @@ AbstractUptakeChi
 StepStartChi
 LatestChi
 LaggedTillExchange
+AbstractDissipationRule
+HeldDissipation
+FreeDissipation
+FastHydrology.CellFriction
 AbstractSheetLaw
 LaminarTurbulentSheetLaw
 TurbulentSheetLaw
+canal_cover
+canal_cover_pressure
 set_aguamenti_inputs!
 ```
 
