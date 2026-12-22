@@ -681,6 +681,51 @@
     @test all(s1.N .<= s0.N .+ 1e-9)           # b < 0: rho_sw only lowers the erf argument, never raises N
 end
 
+@testset "conduit_conductivity: corrected K by default, published K24 formula on request" begin
+    Nx, Ny, dx = 30, 5, 5e3
+    grid = ArrayHydroGrid(Nx, Ny, (0.0, Nx * dx), (0.0, Ny * dx))
+    b = [-2e-3 * (i - 0.5) * dx for i in 1:Nx, j in 1:Ny]
+    h = [2500.0 - 5e-3 * (i - 0.5) * dx for i in 1:Nx, j in 1:Ny]
+    z = zeros(Nx, Ny); o = ones(Nx, Ny)
+    G = fill(1e-6, Nx, Ny) .* FastHydrology.KAZMIERCZAK_DEFAULT_L_W
+    function run(kappa; kw...)
+        m = KazmierczakHydroModel(grid, kappa .* o, 1e-6 .* o, 1e-24 .* o, G, z; coupling_length_kamb86 = 0.0,
+                                  dissipation_melt = false, dissipation_verbose = false, kw...)
+        s = HydroState(grid, HydroMask([i < Nx ? GROUNDED : OCEAN for i in 1:Nx, j in 1:Ny]), copy(h), copy(b))
+        update_steady_state!(m, grid, s)
+        return m, s
+    end
+    old = (; conduit_conductivity = Schoof2010Conductivity())
+
+    # Default: force balance Psi S = (f/8) rho_w u^2 P of a semicircle, S = pi r^2/2, P = (pi + 2) r, u = K S^(1/4) Psi^(1/2)
+    for f in (0.05, 0.1, 0.195), r in (0.1, 5.0), Psi in (10.0, 1000.0)
+        K = run(0.0; f)[1].K
+        S, P = pi * r^2 / 2, (pi + 2) * r
+        @test Psi * S ≈ f / 8 * 1000.0 * (K * S^(1 / 4) * Psi^(1 / 2))^2 * P rtol = 1e-12
+    end
+    # Published formula (K24, Kori-ULB's c3)
+    @test run(0.0; old...)[1].K ≈ (2 / pi)^0.25 * sqrt((pi + 2) / (1000.0 * 0.1)) rtol = 1e-14
+    r = run(0.0)[1].K / run(0.0; old...)[1].K
+    @test r ≈ sqrt(4pi) / (pi + 2) rtol = 1e-12
+
+    # N_inf ~ (H/S_inf)^(2/3) with S_inf ~ K^(-4/5): K^(4/15) for H ~ sqrt(S_inf), K^(8/15) for H = H_0; q does not change
+    g = 5:Nx-1
+    for (kappa, kw, e) in ((0.0, (;), 4 / 15), (1.0, (; drainage_mode = InefficientOnly()), 4 / 15), (1.0, (; drainage_mode = EfficientOnly()), 8 / 15))
+        (m1, s1), (m0, s0) = run(kappa; kw...), run(kappa; kw..., old...)
+        k = [m0.N_inf[i, j] < 0.999 * m0.Po[i, j] && m0.q[i, j] > 0 for i in 1:Nx, j in 1:Ny] .& [i in g for i in 1:Nx, j in 1:Ny]
+        @test count(k) > 50
+        @test m1.N_inf[k] ≈ m0.N_inf[k] .* r^e rtol = 1e-10
+        @test m1.q == m0.q
+    end
+
+    # The default type of the grid is kept
+    grid32 = ArrayHydroGrid(3, 3, (0f0, 3f3), (0f0, 3f3); T = Float32)
+    e32 = ones(Float32, 3, 3)
+    for c in (Werder2013Conductivity(), Schoof2010Conductivity())
+        @test KazmierczakHydroModel(grid32, 0 * e32, e32, e32, e32, 0 * e32; coupling_length_kamb86 = 0.0, conduit_conductivity = c).K isa Float32
+    end
+end
+
 @testset "No grounded cell: masked_mean is 0 and the model runs through" begin
     Nx, Ny, dx = 20, 15, 2e3
     grid = ArrayHydroGrid(Nx, Ny, (0.0, Nx * dx), (0.0, Ny * dx))

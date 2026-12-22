@@ -25,13 +25,13 @@ struct KazmierczakParams{T <: AbstractFloat, D <: AbstractDissipationMelt, L <: 
     h_b             ::T    # Typical bed obstacle height [m]
     alpha           ::T    # Power law exponent for hydraulic transmissivity (m-scale)
     beta            ::T    # Power law exponent for hydraulic transmissivity (opening/closing)
-    f               ::T    # Darcy-Weisbach friction factor. Shared by K24's own conduit closure (folded into K = (2/pi)^(1/4)*sqrt((pi+2)/(rho_w*f)), which drives S_inf/H/N_inf) and DarcyWeisbachThickness's sheet-flow inversion (used directly) -- one parameter, not two, since both derive from the same Darcy-Weisbach physics (Schoof 2010/Clarke 1996)
+    f               ::T    # Darcy-Weisbach friction factor. Shared by K24's own conduit closure (folded into K, see AbstractConduitConductivity, which drives S_inf/H/N_inf) and DarcyWeisbachThickness's sheet-flow inversion (used directly) -- one parameter, not two, since both derive from the same Darcy-Weisbach physics (Schoof 2010/Clarke 1996)
     F_till          ::T    # Till compressibility/yield factor for soft-bed transition
     Q_c             ::T    # Threshold discharge for laminar-to-turbulent transition [m3/s]
     drainage_mode   ::M    # BothDrainage()/EfficientOnly()/InefficientOnly(): which opening terms update_N_inf! includes and which effective Q_c update_H! uses -- see AbstractDrainageMode
     H_0             ::T    # Thickness of canals for soft bed deformation [m]
     l_c             ::T    # Distance between conduits [m]
-    K               ::T    # Conductivity coefficient in Darcy-Weisbach relation
+    K               ::T    # Conductivity coefficient in Darcy-Weisbach relation, computed from f by the constructor's conduit_conductivity -- see AbstractConduitConductivity
     eta_w           ::T    # Dynamic viscosity of water [Pa s]
     W_min            ::T    # Minimum subglacial water layer thickness [m]; only applied by the sheet-flow water_thickness_algorithm closures (DarcyWeisbachThickness, LaminarThickness). Defaults to 0.0 (no floor) -- pass 1e-8 for KORI-ULB's own Wdmin if you want that bound back
     W_max            ::T    # Maximum subglacial water layer thickness [m]; only applied by the sheet-flow water_thickness_algorithm closures (DarcyWeisbachThickness, LaminarThickness). Defaults to Inf (no ceiling) -- pass 0.015 for KORI-ULB's own Wdmax if you want that bound back
@@ -209,6 +209,10 @@ The `psi_out_algorithm` keyword (`TapedPsiOut()` by default) selects which flow-
 implementation `resolve_q!` uses each sweep to compute psi_out -- see the `AbstractPsiOutAlgorithm`
 docstring (psi_out.jl) for the `RecursivePsiOut`/`IterativePsiOut` speed-vs-stack-robustness trade-off.
 
+The `conduit_conductivity` keyword (`Werder2013Conductivity()` by default) selects how the conductivity `K` of
+the conduits follows from `f`. The formula published in K24 (`Schoof2010Conductivity()`) makes `K` 1.45 times too
+large; pass it to reproduce published K24 or Kori-ULB results -- see the `AbstractConduitConductivity` docstring.
+
 The `water_thickness_algorithm` keyword (`DarcyWeisbachThickness()` by default) selects which closure
 `update_W!` uses to compute the reportable `state.W` -- see the `AbstractWaterThicknessAlgorithm`
 docstring (water_thickness.jl) for the three available closures (`ArealConduitThickness`, `DarcyWeisbachThickness`,
@@ -304,6 +308,7 @@ function KazmierczakHydroModel(
     flux_W_exponent = 5/4,                        # alpha: power law exponent for hydraulic transmissivity (m-scale)
     flux_grad_exponent = 3/2,                     # beta: power law exponent for hydraulic transmissivity (opening/closing)
     f             = 0.1,                          # Darcy-Weisbach friction factor -- shared between K (S_inf/H/N_inf) and DarcyWeisbachThickness, not a separate value for each; see KazmierczakParams' field comment
+    conduit_conductivity = Werder2013Conductivity(), # Werder2013Conductivity()/Schoof2010Conductivity(): how K follows from f. Pass Schoof2010Conductivity() to reproduce published K24/Kori-ULB results -- see AbstractConduitConductivity
     F_till        = 1.1,                          # Till compressibility/yield factor for soft-bed transition
     Q_c           = 1.0,                          # Threshold discharge for laminar-to-turbulent transition [m3/s]
     drainage_mode = BothDrainage(),               # BothDrainage()/EfficientOnly()/InefficientOnly(): which opening terms update_N_inf! includes and which effective Q_c update_H! uses -- see AbstractDrainageMode
@@ -363,7 +368,7 @@ function KazmierczakHydroModel(
     Q_c           = T(Q_c)
     H_0           = T(H0_efficient)
     l_c           = T(conduit_spacing)
-    K             = (T(2)/T(pi))^(T(0.25)) * sqrt((T(pi) + T(2)) / (rho_w * f))
+    K             = conduit_K(conduit_conductivity, rho_w, f)
     eta_w         = T(water_viscosity)
     W_min          = T(W_min)
     W_max          = T(W_max)

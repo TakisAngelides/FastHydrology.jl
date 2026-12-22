@@ -363,6 +363,10 @@ switch between efficient and inefficient drainage automatically; `EfficientOnly`
 `InefficientOnly` force it to one regime throughout, reproducing Sect. 3.2 of Kazmierczak
 et al 2024.
 
+Its `conduit_conductivity` keyword ([`AbstractConduitConductivity`](@ref)) selects how the conductivity
+`K` follows from `f`: `Werder2013Conductivity` (the default) or `Schoof2010Conductivity`, the formula
+published in K24 and used by Kori-ULB.
+
 ```@docs
 update_N!
 N_responds_to_ub
@@ -374,6 +378,7 @@ update_N_inf!
 update_Q!
 update_p_w!
 AbstractDrainageMode
+AbstractConduitConductivity
 ```
 
 ## Data Loading

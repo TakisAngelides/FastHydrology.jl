@@ -26,6 +26,7 @@ include("common/plotting.jl")
 # stores their types; their methods take an AbstractKazmierczakHydroModel (abstract_model.jl).
 include("models/kazmierczak2024/abstract_model.jl")
 include("models/kazmierczak2024/drainage.jl")
+include("models/kazmierczak2024/conductivity.jl")
 include("models/kazmierczak2024/sliding_law.jl")
 include("models/kazmierczak2024/melt_sources.jl")
 include("models/kazmierczak2024/potential.jl")
@@ -96,6 +97,9 @@ export accumulate_psi_out!, update_psi_out!, update_psi_out_iterative!, update_p
 export AbstractRoutingScheme, GDSWarner, Warner, Quinn, Tarboton, ModifiedTarboton, GDSTarboton
 export AbstractQConversion, QFromOutflow, QFromFaceAverage
 export freeze_on_capacity!
+
+# models/kazmierczak2024/conductivity.jl
+export AbstractConduitConductivity, Werder2013Conductivity, Schoof2010Conductivity
 
 # models/kazmierczak2024/water_thickness.jl
 export AbstractWaterThicknessAlgorithm, ArealConduitThickness, DarcyWeisbachThickness, LaminarThickness

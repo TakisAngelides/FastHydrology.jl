@@ -34,6 +34,8 @@ visualize_field(grid, mask_field(state_hab.N ./ 1e6, mask, NaN);
 
 Figures: K24 `q`, K24 `N`, HAB `N`. Colour bars are linear and start at 0. `q` saturates at the 90th percentile of the grounded cells, `N` at the 99th.
 
+The 8 and 4 km figures of `N` still use the conductivity published in K24 (`conduit_conductivity = Schoof2010Conductivity()`), which gives a higher K24 `N` than the default, by about 10 % on hard beds.
+
 | Run | Grid | Grounded cells | K24 solve |
 |---|---|---|---|
 | 16 km | 106 x 181 | 6 612 | 3.5 ms |
