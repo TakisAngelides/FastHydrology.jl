@@ -124,6 +124,7 @@ Defaults shown, all are set in the call below.
 * `bed_bump_height = 0.1`  `h_b` [m]
 * `flux_W_exponent = 5/4`  alpha, `flux_grad_exponent = 3/2`  beta
 * `f = 0.1`  Darcy-Weisbach friction factor
+* `conduit_conductivity = Werder2013Conductivity()`  `K` from `f`; `Schoof2010Conductivity()` for published K24 / Kori-ULB results (`K` 1.45 times too large)
 * `F_till = 1.1`  soft-bed till factor
 * `Q_c = 1.0`  laminar-turbulent discharge threshold [m3/s]
 * `H0_efficient = 0.1`  canal thickness over soft bed [m]
@@ -171,6 +172,7 @@ model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
     flux_W_exponent = 5/4,
     flux_grad_exponent = 3/2,
     f = 0.1,
+    conduit_conductivity = Werder2013Conductivity(),
     F_till = 1.1,
     Q_c = 1.0,
     H0_efficient = 0.1,
