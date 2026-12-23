@@ -34,7 +34,7 @@ visualize_field(grid, mask_field(state_hab.N ./ 1e6, mask, NaN);
 
 Figures: K24 `q`, K24 `N`, HAB `N`. Colour bars are linear and start at 0. `q` saturates at the 90th percentile of the grounded cells, `N` at the 99th.
 
-The 8 and 4 km figures of `N` still use the conductivity published in K24 (`conduit_conductivity = Schoof2010Conductivity()`), which gives a higher K24 `N` than the default, by about 10 % on hard beds. All figures on this page still use the rate factor averaged over the ice depth and a sea level of 0; `load_yelmox` now returns the rate factor at the ice base, where the ice is softer, which gives a lower `N`.
+The 8 and 4 km figures of `N` still use the conductivity published in K24 (`conduit_conductivity = Schoof2010Conductivity()`), which gives a higher K24 `N` than the default, by about 10 % on hard beds. All figures on this page still use the rate factor averaged over the ice depth, a sea level of 0 and the geothermal heat flux at depth (`Q_geo`); `load_yelmox` now returns the rate factor at the ice base, where the ice is softer, Yelmo's sea level, and the heat flux that leaves the bedrock (`Q_rock`), as in Yelmo's own basal melt.
 
 | Run | Grid | Grounded cells | K24 solve |
 |---|---|---|---|

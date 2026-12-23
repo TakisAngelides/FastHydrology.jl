@@ -24,7 +24,7 @@ Grid and inputs come together, the loaders return both.
 
 Loader:
 * `load_Kazmierczak(path; bed_rheology, k_ice = 2.1)`  KORI-ULB .mat output (Thwaites)
-* `load_yelmox(path; bed_rheology)`  Yelmo(x) restart .nc
+* `load_yelmox(path; bed_rheology, G_source = :rock)`  Yelmo(x) restart .nc (`G_source = :geo`: geothermal heat at depth)
 * your own arrays  any `Nx x Ny` matrices in SI units (see below)
 
 `bed_rheology` (how `kappa`, the bed hardness 0 = hard .. 1 = soft, is derived from the bed elevation `b`):

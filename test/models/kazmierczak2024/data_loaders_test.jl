@@ -72,7 +72,8 @@
                 defVar(ds, "uy_b", fill(50.0, Nx, Ny), ("xc", "yc"))
                 defVar(ds, "ATT", fill(1e-24, Nx, Ny, 1), ("xc", "yc", "layer"))
                 defVar(ds, "bmb", fill(0.1, Nx, Ny), ("xc", "yc"))
-                defVar(ds, "Q_geo", fill(60.0, Nx, Ny), ("xc", "yc"))
+                defVar(ds, "Q_geo", fill(70.0, Nx, Ny), ("xc", "yc"))
+                defVar(ds, "Q_rock", fill(60.0, Nx, Ny), ("xc", "yc"))    # what Yelmo's own basal melt uses
                 defVar(ds, "Q_ice_b", fill(50.0, Nx, Ny), ("xc", "yc"))   # mW m^-2, as Yelmo writes it
                 defVar(ds, "taub", fill(2e4, Nx, Ny), ("xc", "yc"))
             end
@@ -107,7 +108,7 @@
                 # Pa^-n s^-1.
                 @test all(≈(perYear2perSecond(1e-24)), A_visc)
 
-                # Terms of the melt rate. Regression test: Q_geo and Q_ice_b are both in mW m^-2 in
+                # Terms of the melt rate. Regression test: Q_rock and Q_ice_b are both in mW m^-2 in
                 # Yelmo, so both come back in W/m^2 (Q_ice_b used to be passed through raw).
                 @test all(≈(0.06), G)
                 @test all(≈(0.05), q_T)
@@ -130,6 +131,8 @@
             ux, uy = F(1.0), F(2.0)
             ATT = cat(F(1e-18), F(5e-18), F(9e-18); dims = 3)
             Q_geo = F(1.0); Q_geo[5, 3] = -9999.0; Q_geo[1, 1] = -9999.0          # one of the two is grounded
+            # Yelmo's bedrock column turns a missing Q_geo into any large negative number; -500 is only caught through Q_geo
+            Q_rock = F(2.0); Q_rock[5, 3] = -500.0; Q_rock[1, 1] = -10230.0
             function write_file(path; extra = true)
                 NCDataset(path, "c") do ds
                     defDim(ds, "xc", Nx); defDim(ds, "yc", Ny); defDim(ds, "zeta", 3)
@@ -140,6 +143,7 @@
                     end
                     defVar(ds, "ATT", ATT, ("xc", "yc", "zeta"))
                     if extra
+                        defVar(ds, "Q_rock", Q_rock, ("xc", "yc"))
                         defVar(ds, "zeta", [0.0, 0.3, 1.0], ("zeta",)); defVar(ds, "uxy_b", F(7.0), ("xc", "yc")); defVar(ds, "z_sl", zs, ("xc", "yc"))
                     end
                 end
@@ -152,7 +156,10 @@
             @test tau_b == F(100.0) && q_T ≈ F(0.003)
             @test v ≈ perYear2perSecond.(F(7.0))                      # the cell-centred speed of the file
             @test A ≈ perYear2perSecond.(F(1e-18))                    # the level at the bed, not a mean over the levels
-            @test G[5, 3] == 0.05 && G[4, 2] ≈ 0.042
+            @test G[5, 3] == 0.05 && G[1, 1] == 0.05 && G[4, 2] ≈ 0.084 # the heat leaving the bedrock, Q_rock
+            G_geo = (@test_logs (:warn, r"in 1 grounded") load_yelmox(path; G_source = :geo, G_missing = 0.05))[10]
+            @test G_geo[5, 3] == 0.05 && G_geo[4, 2] ≈ 0.042
+            @test_throws ArgumentError load_yelmox(path; G_source = :Q_rock)
             codes = fill(GROUNDED, Nx, Ny); codes[1, :] .= LAND; codes[2, 1] = OCEAN; codes[3, 2] = OCEAN
             @test mask.codes == codes
             # by default a missing heat flux is NaN, and the solve stops there
@@ -162,10 +169,11 @@
             model = KazmierczakHydroModel(grid, κ, v, A, G_nan, q_T; coupling_length_kamb86 = 0.0, dissipation_verbose = false)
             @test_throws r"G .* is NaN in 1 grounded cell" update_steady_state!(model, grid, HydroState(grid, mask, h, b; z_sl))
 
-            # without uxy_b, z_sl and zeta: speed from the faces, sea level 0, first level
+            # without Q_rock, uxy_b, z_sl and zeta: Q_geo, speed from the faces, sea level 0, first level
             old = joinpath(dir, "old.nc")
             write_file(old; extra = false)
-            t = load_yelmox(old; G_missing = 0.05)
+            t = @test_logs (:warn, r"has no Q_rock") (:warn, r"in 1 grounded") load_yelmox(old; G_missing = 0.05)
+            @test t[10] == G_geo
             @test t[14] == zeros(Nx, Ny) && t[9] ≈ A
             @test t[8][3, 3] ≈ perYear2perSecond(hypot((ux[2, 3] + ux[3, 3]) / 2, (uy[3, 2] + uy[3, 3]) / 2))
             @test t[8][1, 1] ≈ perYear2perSecond(hypot(ux[1, 1], uy[1, 1]))

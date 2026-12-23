@@ -142,7 +142,10 @@ Load a restart file (NetCDF) of Yelmo or yelmox and return the processed fields 
 # Arguments
 - `path::String`: path to the `.nc` file.
 - `bed_rheology`: bed hardness rule used to compute `κ` (`:hard`, `:soft`, `:mixed`, or `:mixed_smooth`; default `:mixed_smooth`).
-- `G_missing`: geothermal heat flux [W m⁻²] for the cells where the file has none (`Q_geo = -9999`). The default `NaN`
+- `G_source`: the heat flux used for `G`. `:rock` (default) is the heat that reaches the bed from Yelmo's bedrock column,
+  `Q_rock`, as in Yelmo's own basal melt. `:geo` is the geothermal heat flux at depth, `Q_geo`; the two differ while the
+  bedrock is still warming or cooling. A file without `Q_rock` gives `Q_geo`, with a warning.
+- `G_missing`: heat flux [W m⁻²] for the cells where the file has none (`Q_geo = -9999`). The default `NaN`
   makes the solve stop with an error if such a cell is grounded.
 
 # Returns
@@ -156,7 +159,7 @@ Load a restart file (NetCDF) of Yelmo or yelmox and return the processed fields 
 - `abs_v_b`: basal velocity magnitude (m/s) at the cell centres, Yelmo's `uxy_b` (the mean of the face velocities
   `ux_b`/`uy_b` if the file has no `uxy_b`).
 - `A_visc`: rate factor in Glen's flow law at the ice base (Pa⁻³ s⁻¹), the lowest level of Yelmo's `ATT`.
-- `G`: geothermal heat flux into the bed (W m⁻²), Yelmo's `Q_geo`.
+- `G`: heat flux from the bedrock into the bed (W m⁻²), Yelmo's `Q_rock` (see `G_source`).
 - `q_T`: conductive heat flux from the bed into the ice (W m⁻²), Yelmo's `Q_ice_b`.
 - `tau_b`: basal shear stress magnitude (Pa), Yelmo's cell-centred `taub`, for
   `PrescribedFieldSlidingLaw(tau_b)`. Its frictional heat `tau_b*abs_v_b` approximates Yelmo's own `Q_b`,
@@ -164,7 +167,8 @@ Load a restart file (NetCDF) of Yelmo or yelmox and return the processed fields 
 - `κ`: bed hardness (0: hard, 1: soft).
 - `z_sl`: sea level (m), Yelmo's `z_sl` (0 if the file has none), for `HydroState(grid, mask, h, b; z_sl)`.
 """
-function load_yelmox(path::String; bed_rheology = :mixed_smooth, G_missing = NaN)
+function load_yelmox(path::String; bed_rheology = :mixed_smooth, G_source::Symbol = :rock, G_missing = NaN)
+    G_source in (:rock, :geo) || throw(ArgumentError("load_yelmox: G_source must be :rock or :geo, got :$G_source"))
     # The file is closed once the fields are read, also if a variable is missing.
     return NCDataset(path) do ds
 
@@ -196,13 +200,18 @@ function load_yelmox(path::String; bed_rheology = :mixed_smooth, G_missing = NaN
         # as in Kori-ULB and in Yelmo's own hydrology.
         k_base = haskey(ds, "zeta") ? argmin(ds["zeta"][:]) : 1
         A_visc = perYear2perSecond.(reshape(ds["ATT"][:], Nx, Ny, :)[:, :, k_base])
-        # Q_geo/Q_ice_b are instantaneous heat fluxes, so unlike ux_b/ATT they need no per-year
-        # conversion. Both are in mW m^-2 in Yelmo (Q_ice_b = Q_ice_b_now*1e3/sec_year in ice_enthalpy.f90),
-        # so both are scaled to W/m^2. (Some older restarts label Q_ice_b "W m^-2"; the values, ~10^2 over
+        # Q_rock/Q_geo/Q_ice_b are instantaneous heat fluxes, so unlike ux_b/ATT they need no per-year
+        # conversion. All are in mW m^-2 in Yelmo (Q_ice_b = Q_ice_b_now*1e3/sec_year in ice_enthalpy.f90),
+        # so all are scaled to W/m^2. (Restarts label Q_rock, and older ones Q_ice_b, "W m^-2"; the values, ~10^2 over
         # Antarctica, are mW m^-2.)
-        Q_geo = reshape(ds["Q_geo"][:], Nx, Ny)
-        G = map(Q -> Q <= -999 ? oftype(Q / 1000.0, G_missing) : Q / 1000.0, Q_geo)
-        n_missing = count(grounded .& (Q_geo .<= -999))
+        has_rock = haskey(ds, "Q_rock")
+        G_source == :rock && !has_rock && @warn "load_yelmox: $path has no Q_rock (heat flux from the bedrock); G is the geothermal heat flux at depth, Q_geo."
+        Q = reshape(ds[G_source == :rock && has_rock ? "Q_rock" : "Q_geo"][:], Nx, Ny)
+        # Where Q_geo is missing (-9999), Yelmo's bedrock column gives a Q_rock of about the same size: missing too.
+        missing_G = Q .<= -999
+        haskey(ds, "Q_geo") && (missing_G .|= reshape(ds["Q_geo"][:], Nx, Ny) .<= -999)
+        G = map((m, q) -> m ? oftype(q / 1000.0, G_missing) : q / 1000.0, missing_G, Q)
+        n_missing = count(grounded .& missing_G)
         n_missing > 0 && @warn "load_yelmox: $path has no geothermal heat flux (Q_geo = -9999) in $n_missing grounded cell(s); G is $G_missing W/m^2 there. Choose a value with the keyword `G_missing`."
         q_T = reshape(ds["Q_ice_b"][:], Nx, Ny) ./ 1000.0
         tau_b = reshape(ds["taub"][:], Nx, Ny)
