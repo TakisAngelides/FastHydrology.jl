@@ -127,7 +127,8 @@ $(TYPEDSIGNATURES)
 
 Regularized-Coulomb sliding law (Joughin et al. 2019, GRL Eq. 2): tau_b = c_till * N * (|v_b| /
 (|v_b| + u0))^q. Saturates toward the Coulomb-friction limit c_till * N as |v_b| -> infinity;
-behaves like a Weertman power law for |v_b| << u0. Matches Yelmo.jl's `_calc_beta_aa_reg_coulomb!`
+behaves like a Weertman power law for |v_b| << u0. The default `u0` is Yelmo's, 100 m/yr; Joughin et al. (2019) and
+Kazmierczak et al. (2024) use 300 m/yr. Matches Yelmo.jl's `_calc_beta_aa_reg_coulomb!`
 (`beta_method` 3/5).
 
 # Fields
@@ -185,10 +186,10 @@ Regularized-Coulomb sliding law replicating Shakti.jl's own native regularizatio
 et al. 2018 cavity-opening physics, `RegularizedCoulombSlidingLaw` in Shakti.jl's own
 `sliding_law.jl`): `tau_b = C*N*(|v_b| / (|v_b| + |N|^n*lambda))^(1/n)`, where `lambda` is a per-cell
 velocity-scale field (Shakti.jl: `lambda = 1.5 * A_visc`, see its `initial_conditions.jl`) -- NOT
-[`RegularizedCoulombSlidingLaw`](@ref)'s fixed-`u0` regularization (Kazmierczak et al 2024/Joughin et
-al 2019's own choice). Use this type only for bit-for-bit parity with a specific Shakti.jl run using
+[`RegularizedCoulombSlidingLaw`](@ref)'s fixed-`u0` regularization (as in Kazmierczak et al 2024 and Joughin et
+al 2019). Use this type only for bit-for-bit parity with a specific Shakti.jl run using
 its own `RegularizedCoulombSlidingLaw(C)`; for any other purpose prefer
-[`RegularizedCoulombSlidingLaw`](@ref) (the paper's own regularization).
+[`RegularizedCoulombSlidingLaw`](@ref).
 
 # Notes
 
@@ -270,7 +271,11 @@ calc_tau_b(law::WeertmanSlidingLaw, N, abs_v_b) = law.C * abs_v_b^law.q
 
 calc_tau_b(law::PowerPlasticSlidingLaw, N, abs_v_b) = law.c_till * N * (abs_v_b / law.u0)^law.q
 
-calc_tau_b(law::RegularizedCoulombSlidingLaw, N, abs_v_b) = law.c_till * N * (abs_v_b / (abs_v_b + law.u0))^law.q
+calc_tau_b(law::RegularizedCoulombSlidingLaw, N, abs_v_b) = law.c_till * N * speed_ratio(abs_v_b, law.u0)^law.q
+
+# u / (u + u_0) of the regularized Coulomb laws. 0 for ice at rest, also where u_0 is 0 (`ShaktiRegularizedCoulombSlidingLaw`
+# at N = 0, as in a new state), where the formula itself is 0/0 = NaN.
+@inline speed_ratio(u, u_0) = ifelse(u == 0, zero(u), u / (u + u_0))
 
 
 """
@@ -310,12 +315,12 @@ end
 # scalar or a Field for c_till transparently, so there is nothing that actually differs per type.
 function update_tau_b!(model::AbstractKazmierczakHydroModel, state::HydroState, law::Union{RegularizedCoulombSlidingLaw, RegularizedCoulombFieldSlidingLaw})
     c_till, q, u0 = law.c_till, law.q, law.u0
-    @. model.tau_b = c_till * state.N * (model.abs_v_b / (model.abs_v_b + u0))^q
+    @. model.tau_b = c_till * state.N * speed_ratio(model.abs_v_b, u0)^q
     return nothing
 end
 
 function update_tau_b!(model::AbstractKazmierczakHydroModel, state::HydroState, law::ShaktiRegularizedCoulombSlidingLaw)
     C, n, inv_n, lambda = law.C, law.n, law.inv_n, law.lambda
-    @. model.tau_b = C * state.N * (model.abs_v_b / (model.abs_v_b + abs(state.N)^n * lambda))^inv_n
+    @. model.tau_b = C * state.N * speed_ratio(model.abs_v_b, abs(state.N)^n * lambda)^inv_n
     return nothing
 end

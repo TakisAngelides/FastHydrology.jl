@@ -12,9 +12,9 @@ issue of water getting stuck. We then update the gradients of the potential in x
 the effects of the stress-gradient coupling. For the latter concept, see for example Eq. (8.98) from Cuffey & Patterson 2010 book, Eq. (15) from Kamb et al 1986,
 Gudmundsson 2002, and references therein. Finally, we calculate the scalar water flux out of each grid cell psi_out following the aforementioned recursive algorithm from Le Brocq.
 To go from psi_out to q, we use a correction factor, here called corfac, that can be derived using the definition of psi_out given by Eq. (R4) of the referee reports of Kazmierczak et al 2024
-(https://egusphere.copernicus.org/preprints/2024/egusphere-2024-466/egusphere-2024-466-AC1-supplement.pdf). Finally, q is clamped to 0 <= q <= perYear2perSecond(1e5) -- KORI-ULB's own SubWaterFlux.m
-(https://github.com/FrankPat/Kori-ULB/blob/main/subroutines/SubWaterFlux.m) applies this same 1e5 m2/yr limit set by Frank Pattyn for numerical stability, but to its per-year-native `flw`; q here
-is SI (m2/s), so the limit needs the same per-year -> per-second conversion as the other data-loader/unit fixes in this codebase, not the bare literal 1e5.
+(https://egusphere.copernicus.org/preprints/2024/egusphere-2024-466/egusphere-2024-466-AC1-supplement.pdf). Finally, q is clamped to q_min <= q <= q_max, 0 and Inf by default. KORI-ULB's own SubWaterFlux.m
+(https://github.com/FrankPat/Kori-ULB/blob/main/subroutines/SubWaterFlux.m) applies a limit of 1e5 m2/yr, set by Frank Pattyn for numerical stability; q here
+is SI (m2/s), so pass q_max = perYear2perSecond(1e5) for the same limit.
 
 The water source that feeds the routing algorithm is not just the externally-supplied basal melt mdot, but also, if enabled, the dissipation melt rate ṁ_w = |q * grad(phi0)| / L_w generated
 by the flux itself as it moves down the hydraulic gradient, and the frictional-heating term tau_b*v_b/L_w from `model.sliding_law` (Eq. (3), Sec. 2.2.1/2.2.2 of Kazmierczak et al 2024). The
@@ -38,15 +38,21 @@ takes the same joint (q, N) loop whatever the sliding law, adding the term every
 The frictional-heating term is always added to `mdot_total` (via `add_friction_term!`); it is zero
 for `NoFrictionSlidingLaw`. The melt rate is only ever built from its terms, so there is no switch for
 an "already included" friction term.
+
+Gaps (NaN or Inf) in the inputs are an error, see [`check_inputs`](@ref FastHydrology.check_inputs).
 """
 function update_q!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState)
+
+    check_inputs(model, grid, state)
+    # the first dissipation melt and sensible heat come from the last solve's flux
+    tape = model.routing_tape
+    foreach(drop_nonfinite!, (model.q, tape.diss, tape.Fx, tape.Fy))
 
     # Update phi0
     update_phi0!(model, grid, state)
 
-    # Routing potential and flow directions for model.routing_scheme. For the default GDSWarner: fill
-    # local minima of phi0, take its gradients, and smooth them (stress-gradient coupling). See
-    # prepare_routing! in routing.jl.
+    # Routing potential and flow directions for model.routing_scheme. For the default Warner: smooth phi0
+    # (stress-gradient coupling), fill its local minima and take its gradients. See prepare_routing! in routing.jl.
     prepare_routing!(model, grid, state, model.routing_scheme)
 
     # Correction factor from psi_out to q; depends only on the (already updated) potential
@@ -174,7 +180,13 @@ dissipation term, if `model.dissipation_melt` is on, and the sensible heat from 
 `model.sensible_heat` is on), route q, then update N from the new q so the next sweep uses a fresher N. Stops once both q and N stop
 changing (each relative to its own peak magnitude) to within `model.qN_rtol`, capped at
 `model.max_qN_iters` sweeps. If `model.qN_verbose` is set, logs (via @info) how long the loop
-took, whether it converged, and after how many iterations.
+took, whether it converged, and after how many iterations. If it did not converge there is always a warning.
+
+The sweeps need not converge. More water lowers `N`, a lower `N` lowers the frictional heat, and less heat gives less
+water in the next sweep, so where this feedback is strong a cell can alternate between two states for ever, whatever
+`max_qN_iters`: on soft beds near `Q_c` and, on any bed, where `G - q_T < 0` (wet with little friction, then dry
+with much). `N` of the cells named in the warning is then not a solution. [`AguamentiHydroModel`](@ref) solves
+friction and `N` together in each cell and does not have this problem.
 
 N starts from whatever `state.N` already holds (zero on a fresh `HydroState`), so the first sweep's
 tau_b is zero for these laws and ramps up as the loop proceeds -- an ordinary cold start for Picard
@@ -221,6 +233,13 @@ function resolve_q!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state
         elapsed = time() - start_time
         status  = converged ? "converged" : "did NOT converge (hit max_qN_iters)"
         @info "Water flux/effective pressure coupling Picard loop: $status after $n_iters iteration(s) in $(round(elapsed, digits = 4)) s"
+    end
+    if !converged && model.max_qN_iters > 0
+        dN_max = masked_max_abs_diff(grid, state.N, model.N_prev, state.mask)
+        n_open = count(((m, N, Np),) -> m == GROUNDED && abs(N - Np) > 1000, zip(state.mask, state.N, model.N_prev))
+        @warn "The (q, N) loop of the sliding law did not converge in $(model.max_qN_iters) sweeps: in the last one N changed by up to " *
+              "$(round(dN_max / 1000, sigdigits = 3)) kPa, by more than 1 kPa in $n_open cell(s). N is not a solution there, and more sweeps " *
+              "(max_qN_iters) may not help -- see the resolve_q! docstring."
     end
 
     return nothing

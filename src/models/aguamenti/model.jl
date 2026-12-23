@@ -120,10 +120,11 @@ $(TYPEDSIGNATURES)
 
 How the till exchange of a step is computed (`till_exchange` keyword of [`AguamentiHydroModel`](@ref)).
 Both use the step-averaged exchange of Eq. (28c) towards `N_t^dagger` (Eq. 28a), bound it by the water
-available at the interface, `mdot_t <= mdot_b + I/dx`, and by the water the till holds above its densest
+available at the interface, `kappa mdot_t <= mdot_b + I/dx` (the exchange is per area of till), and by the water the till holds above its densest
 state (Eqs. 9, 27; the water that brings it to `N_max`), and advance the till with the exchange actually
 applied, by the storage law (`FastHydrology.till_stress_after_exchange`), which is the Eq. (28b) value when the
-exchange is not limited: the water exchanged is conserved for any step. A steady solve has no exchange (the till
+exchange is not limited: the water exchanged is conserved for any step. In a cell without water, `mdot_b + I/dx <= 0`,
+the till only gives the water that freezes. A steady solve has no exchange (the till
 is in equilibrium with the interface).
 
 - `ImplicitTillExchange()` (default): the uptake of each cell is solved together with its own flux
@@ -152,7 +153,9 @@ Which channel indicator the per-cell uptake of [`ImplicitTillExchange`](@ref) ho
   all the water and turned the cell dry; the next sweep advanced `chi` at `q = 0`, `N` fell, the till
   released and the cell was wet again, a period-2 cycle of the sweeps that kept most steps of a transient
   from converging (AIS 16 km, dt = 0.1 yr: 801 of 1000 steps; 0 with this choice, the solution changed
-  only on the cells that flipped). The flux balance still advances `chi` at the routed flux.
+  only on the cells that flipped). The flux balance still advances `chi` at the routed flux. In a step in which channels
+  open or close the till therefore relaxes towards the `N` before the change and follows one step later. This matters only
+  for steps about as long as the channels take to open (years).
 - `LatestChi()`: the indicator of the latest flux balance (`model.chi`: `chi^(j)` in the first sweep,
   then advanced over the step at the routed flux of the previous sweep, the same as the flux balance's
   once the sweeps converge).
@@ -239,14 +242,15 @@ struct AguamentiWorkspace{A}
     N_lag_t  ::A  # N_lag, or the till's own min(N_t, p_i) in cells that were dry: the N^(j-1) of the lagged till exchange, Eq. (28b) [Pa]
     route_corr ::A # correction C = gamma N subtracted from phi0 by WeightedRouting, after the clip of Eq. (26c) [Pa]
     # Till reservoir
-    mdot_t   ::A  # till exchange, positive into the till [m/s], after the bound of Eq. (9a)
+    mdot_t   ::A  # till exchange per area of till, positive into the till [m/s], after the bound of Eq. (9a); the interface loses kappa mdot_t
     demand   ::A  # exchange the till asks for before the bounds [m/s]: Eq. (28b) at N_lag (LaggedTillExchange), or the relaxation's at N_wet (ImplicitTillExchange, a diagnostic: the uptake is solved per cell, see TillUptake)
     dN_u     ::A  # undrained increment of the till stress over this step, (1 - B) rho_i g dH [Pa] (Eqs. 19b, 29)
     refreeze ::A  # routed water refrozen in cold cells [m/s] (returned to the ice model as accretion)
-    release_max ::A  # most water the till can release this step above its residual content, Eq. (9b) [m/s]
+    release_max ::A  # most water the till can release this step above its residual content, Eq. (9b), per area of till [m/s]
     freeze_deficit ::A  # freeze-on neither the routed water nor the till could supply [m/s] (for the ice model's accretion)
     dry      ::A  # 1 where the cell passes no water on (cold, or the till absorbs it all, or partly wet), else 0
     N_dry    ::A  # effective pressure of a dry or partly wet cell found with its frictional heat (CellFriction) [Pa]
+    newly_grounded ::A  # 1 where the cell was not grounded in the last solve: this one starts its N_t and chi, else 0
     partial  ::A  # 1 where the bed is partly wet: no outflow, N between its wet and its dry value (CellFriction), else 0
     # Flux balance
     q_in     ::A  # routed flux before dry cells are set to 0: the flux the flux balance, the till target and the dissipation see [m2/s]
@@ -338,7 +342,8 @@ step, `chi` is advanced (Eq. 21) at the routed flux before the flux balance uses
 (Eq. 28a) with the exchange actually applied in the routing. A [`SteadyStateSimulation`](@ref) (or
 [`update_steady_state!`](@ref)) instead puts the till in equilibrium with the interface (`N_t = N`, no
 exchange) and the channels in the steady state of Eq. (21), keeping the current `chi` in the bistable
-band.
+band. Neither field is in the `HydroState`: to stop and continue a run, pass the model to
+[`save_checkpoint`](@ref)`(path, state, step, time; model)` and [`load_checkpoint!`](@ref)`(state, path; model)`.
 
 # Arguments
 
@@ -358,7 +363,8 @@ cold; `nothing` = temperate everywhere), `i_eb = nothing` (water from above [kg/
 # Keywords (initial state)
 
 `N_t0 = nothing` (initial till effective stress [Pa]; `nothing` = the reference stress `N_r`, clipped
-to the bounds), `chi0 = 0.0` (initial channel indicator).
+to the bounds), `chi0 = 0.0` (initial channel indicator). Both are for the first solve. A cell that becomes grounded
+later starts as in a steady solve without channels, see [`step!`](@ref).
 
 # Keywords (parameters, Tables C1-C2; names follow the paper)
 
@@ -367,8 +373,8 @@ to the bounds), `chi0 = 0.0` (initial channel indicator).
 `Re_c = 1000`, `c_e = 2/n^n`, `f = 0.1`, `alpha = 5/4`, `beta = 3/2`, `l_h = 10e3`, `l_s = 300`,
 `S_c = 0.045`, `drho_s = 1650`, `e_r = 0.69`, `N_r = 1e3`, `C_t = 0.12/ln 10` (natural log, Eq. 18a),
 `e_max = 0.9`, `e_min = 0.3`, `B = 0.8`, `N_f = 40e3` (floor on the effective pressure [Pa], Eq. 19).
-The SHMIP parameters are passed the same way, e.g. `rho_i = 910`, with `A_visc_in = 2.5e-25` and
-`abs_v_b_in = 1e-6` as fields.
+The SHMIP parameters are passed the same way, e.g. `rho_i = 910`, with `A_visc_in = 3.375e-24` and
+`abs_v_b_in = 1e-6` as fields (the 2.5e-25 of SHMIP already contains the factor `2/n^n` of `c_d` and `c_e`).
 
 # Keywords (element options)
 
@@ -384,14 +390,15 @@ channelized branch.
 outlet: `N <= phi0 - phi_land`, where `phi_land` is the potential `rho_w g B` of the `LAND` outlets the
 cell drains to, raised by any bed higher than them on the way (the water must stay at `p_w >= 0` over it),
 averaged over the cell's routed water (see `land_outlet_potential!` and
-`outlet_corrected_pressure`). With `false` (manuscript v3) the land water keeps `N_inf`. The two differ
+`outlet_corrected_pressure`). With `false` (earlier versions of the manuscript) the land water keeps `N_inf`. The two differ
 only where the bed downstream lies above the bed of the cell, as in an overdeepening behind a land snout.
 
 Numerical: `Psi_min = 1.0` (floor on the gradient seen by the elements [Pa/m], for flat potentials, Table C2),
 `N_lo = 1e-3`, `N_hi = 1e10` (search interval [Pa]), `root_iters = 60` (cap on the evaluations of
 each per-cell Brent search; they converge to ~1e-12 in far fewer), `chi_min = 1e-6`
 (a decaying indicator below it is set to 0),
-`max_iters = 30` and `rtol = 1e-6` (the Picard loop on `q` and `N`), `routing_relaxation = 0.5`
+`max_iters = 30` and `rtol = nothing` (the Picard loop on `q` and `N`; `nothing` is 1e-6, or `100 eps(T)`, about 1.2e-5,
+for `Float32`, whose precision cannot reach 1e-6), `routing_relaxation = 0.5`
 (under-relaxation of the `N` in the routing potential of `HydraulicRouting`, and of `WeightedRouting`
 in a steady solve, see [`AbstractRoutingPotential`](@ref)), `lagged_friction = false` (see below),
 `verbose = false`.
@@ -404,8 +411,9 @@ the flux its dissipation melt is evaluated from, see [`AbstractDissipationRule`]
 
 With a sliding law that depends on `N`, the frictional heat melts ice, the water lowers `N`, and the friction
 decreases. With `lagged_friction = false` (default) each cell solves this feedback together with its own water
-balance, in the routing order ([`CellFriction`](@ref FastHydrology.CellFriction)): the balance has one root, so the result does not
-depend on the time step or on the `N` the solve starts from. `true` evaluates the basal stress once per solve,
+balance, in the routing order ([`CellFriction`](@ref FastHydrology.CellFriction)). Without channels the balance has one root, so the
+result does not depend on the time step or on the `N` the solve starts from. With developed channels a second one is possible
+close to `q_sn` under fast sliding; the solve then takes the one next to the `N` it starts from. `true` evaluates the basal stress once per solve,
 from the `state.N` the solve starts from; where conduction exceeds the geothermal flux a cell then flips between wet
 (low `N`, too little friction, it freezes) and dry (high `N`, much friction, it melts) at every step. For a sliding
 law independent of `N` the two are the same.
@@ -416,8 +424,9 @@ law independent of `N` the two are the same.
 or `HydraulicRouting()`, see [`AbstractRoutingPotential`](@ref)),
 `sliding_law = NoFrictionSlidingLaw()`, `routing_scheme = Warner()`, `coupling_length_kamb86 = 10.0`
 (the stress-gradient smoothing of K24 over 10 mean grounded ice thicknesses, the upper end of Kamb &
-Echelmeyer's 1986 range for ice sheets; switched off automatically wherever that length is shorter than
-a grid cell, and 0 turns it off; with `Warner` it smooths the potential the water is routed on, not the
+Echelmeyer's 1986 range for ice sheets; on coarser grids its weights leave less and less of the neighbours, and none
+from a grid spacing of 20 mean ice thicknesses on, so it fades out by itself and does not switch on or off when the
+mean thickness changes in time; 0 turns it off; with `Warner` it smooths the potential the water is routed on, not the
 gradient the elements use), `dissipation_melt = true`, and
 `routing_options = (;)`, further routing keywords of [`KazmierczakHydroModel`](@ref): `fill_algorithm`,
 `fill_iters`, `q_conversion`, `gradient_discretization`, `potential_weight`, `friction_discretization`,
@@ -491,7 +500,7 @@ function AguamentiHydroModel(
     sheet_law::AbstractSheetLaw = LaminarTurbulentSheetLaw(), channels::Bool = true, land_outlet::Bool = true,
     # Numerical
     Psi_min = 1.0, N_lo = 1e-3, N_hi = 1e10, root_iters = 60, chi_min = 1e-6,
-    max_iters = 30, rtol = 1e-6, routing_relaxation = 0.5, lagged_friction = false, verbose = false,
+    max_iters = 30, rtol = nothing, routing_relaxation = 0.5, lagged_friction = false, verbose = false,
     # Routing
     routing_potential::AbstractRoutingPotential = GeometricRouting(), till_exchange::AbstractTillExchange = ImplicitTillExchange(),
     dissipation_rule::AbstractDissipationRule = HeldDissipation(),
@@ -543,7 +552,7 @@ function AguamentiHydroModel(
     field(x) = x isa AbstractArray ? (size(x)[1:2] == expected_size ? alloc_field(grid, T.(x)) :
                                       throw(ArgumentError("field size $(size(x)) != grid size $expected_size"))) :
                                      (a = alloc_field(grid); a .= T(x); a)
-    cold_field = cold === nothing ? alloc_field(grid) : field(T.(cold .!= 0))
+    cold_field = cold === nothing ? alloc_field(grid) : field(cold_code.(cold))
 
     N_t = alloc_field(grid)
     if N_t0 === nothing
@@ -560,7 +569,7 @@ function AguamentiHydroModel(
         N_t, chi,
         (alloc_field(grid) for _ in 1:(fieldcount(AguamentiWorkspace) - 7))...)
 
-    return AguamentiHydroModel(params, routing_potential, till_exchange, dissipation_rule, routing, workspace, Int(max_iters), T(rtol), T(routing_relaxation), Bool(lagged_friction), Bool(verbose),
+    return AguamentiHydroModel(params, routing_potential, till_exchange, dissipation_rule, routing, workspace, Int(max_iters), T(rtol === nothing ? max(1e-6, 100 * eps(T)) : rtol), T(routing_relaxation), Bool(lagged_friction), Bool(verbose),
                                AguamentiSolveInfo{T}())
 end
 
@@ -573,6 +582,9 @@ solves `N` inside its velocity iteration with [`N_from_ub!`](@ref).
 """
 N_responds_to_ub(::AguamentiHydroModel) = true
 
+
+# The thermal mask as 1 (cold) or 0. A gap stays NaN: `NaN != 0` would make it a cold cell.
+cold_code(c) = isnan(c) ? float(c) : float(c != 0)
 
 """
 $(TYPEDSIGNATURES)
@@ -594,7 +606,7 @@ function set_aguamenti_inputs!(model::AguamentiHydroModel; kappa = nothing, abs_
     h_t === nothing || (model.h_t .= h_t)
     k_t === nothing || (model.k_t .= k_t)
     D_s === nothing || (model.D_s .= D_s)
-    cold === nothing || (model.cold .= (cold .!= 0))
+    cold === nothing || (model.cold .= cold_code.(cold))
     set_basal_terms!(r; G = G, q_T = q_T, i_eb = i_eb)
     return nothing
 end

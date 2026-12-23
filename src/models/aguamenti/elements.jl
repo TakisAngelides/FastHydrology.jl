@@ -117,6 +117,11 @@ struct AguamentiParams{T <: AbstractFloat, SL <: AbstractSheetLaw}
     land_outlet ::Bool  # true (default): the water that leaves on land keeps phi >= the potential of its outlet (outlet_corrected_pressure)
 end
 
+# The same parameters in Float64 (see total_flux_minimum).
+@inline in_float64(p::AguamentiParams{T, SL}) where {T, SL} = in_float64(p, convert_sheet_law(Float64, p.sheet_law))
+@inline in_float64(p::AguamentiParams{T}, law) where {T} =
+    AguamentiParams{Float64, typeof(law)}(ntuple(k -> (x = getfield(p, k); x isa T ? Float64(x) : x isa AbstractSheetLaw ? law : x), Val(fieldcount(typeof(p))))...)
+
 
 # Reynolds factor omega = rho_w / (eta_w Re_c), so that R/R_c = omega q.
 @inline reynolds_factor(p::AguamentiParams) = p.rho_w / (p.eta_w * p.Re_c)

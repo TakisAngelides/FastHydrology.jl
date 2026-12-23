@@ -34,7 +34,7 @@ The three closures still answer different physical questions and are not interch
   convention `update_S_inf!` uses) -- see `AbstractGradientConvention`'s docstring below.
 - [`ArealConduitThickness`](@ref): `S_inf / l_c`, the conduit's cross-sectional area smeared over the
   inter-conduit spacing -- a grid-cell-averaged "equivalent film thickness" comparable to a sheet
-  model's W, derived from the same turbulent Manning-Strickler `S_inf` that drives `N_inf`. Bed-type
+  model's W, derived from the same turbulent Darcy-Weisbach `S_inf` that drives `N_inf`. Bed-type
   independent (kappa only blends H's shape assumption, not S_inf itself) and not clamped to `[W_min,
   W_max]`: those bounds were chosen for a thin distributed sheet, and this areal quantity can
   legitimately exceed them too (a dense-enough conduit network smeared over its spacing is not

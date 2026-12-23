@@ -14,11 +14,15 @@ Trait selecting which flow-routing implementation `resolve_q!` uses to compute p
 multiple dispatch at compile time via `route_psi_out!` below, the same pattern as
 `AbstractDissipationMelt` (melt_sources.jl).
 
+[`TapedPsiOut`](@ref), the default, records the traversal of `RecursivePsiOut` once per solve and replays it every
+sweep: the same result bit for bit, without the recursion, and the only one that works with every routing scheme. The
+others only implement the original K24 routing (`GDSWarner`).
+
 `RecursivePsiOut` (`update_psi_out!`/`accumulate_psi_out!`) and `IterativePsiOut`
 (`update_psi_out_iterative!`) compute exactly the same field -- verified to match bit-for-bit
 on synthetic grids and on real Thwaites/pan-Antarctica datasets
 -- so switching between them changes performance and robustness, not results:
-- `RecursivePsiOut` (the default, preserving prior behaviour) is substantially faster (~30-40x
+- `RecursivePsiOut` is substantially faster (~30-40x
   faster per sweep, benchmarked on Thwaites 2km and pan-Antarctica 8km) since Julia's native call
   stack has far less overhead than an explicit heap-allocated stack. But it recurses as deep as the
   longest flow-routing chain in the domain, which for real ice-sheet grids can exceed the
@@ -67,15 +71,14 @@ a cycle keep only their partial upstream contributions from outside it (their ow
 added) -- with a warning (once per sweep) instead of an error. In practice, expect this algorithm to
 error on any real (non-idealized) domain; it is exact and useful on synthetic/idealized grids, or on
 a real domain a caller has independently verified to be acyclic for their specific gradient field.
-Prefer `RecursivePsiOut`/`IterativePsiOut` for real ice-sheet data.
+Use `TapedPsiOut`, the default, for real ice-sheet data.
 """
 abstract type AbstractPsiOutAlgorithm end
 
 """
 $(TYPEDSIGNATURES)
 
-Route psi_out with the original recursive algorithm (`update_psi_out!`/`accumulate_psi_out!`;
-`KazmierczakHydroModel`'s default `psi_out_algorithm`). Substantially faster than
+Route psi_out with the original recursive algorithm (`update_psi_out!`/`accumulate_psi_out!`). Substantially faster than
 [`IterativePsiOut`](@ref) (~30-40x per sweep, benchmarked on Thwaites 2km and pan-Antarctica 8km),
 but recurses as deep as the domain's longest flow-routing chain -- see
 [`AbstractPsiOutAlgorithm`](@ref)'s docstring for when that's a problem.
@@ -145,7 +148,7 @@ psi_out[dst])`. `valid` is cleared whenever the routing graph may have changed.
 
 Also holds the routing scratch the solve reuses instead of allocating per call. `w8` has one plane per
 direction the routing scheme sends water in (4 or 8, see `n_directions`) and is allocated on first use
-(`routing_weights!`), since the default `GDSWarner` path does not need it. `Fx`/`Fy`/`diss` are
+(`routing_weights!`), since the `GDSWarner` path does not need it. `Fx`/`Fy`/`diss` are
 `(0, 0)` unless the model needs face fluxes (see `needs_face_fluxes`).
 """
 mutable struct RoutingTape{T}
@@ -397,8 +400,7 @@ function accumulate_psi_out!(model::AbstractKazmierczakHydroModel, i, j, grid::A
         # zero(eltype(...)), not a bare 0.0 literal: this function's other return paths
         # (model.psi_out[i, j]) already return in model's own float type, and a bare Float64
         # literal here would make the return type Union{Float32, Float64} for a Float32 model --
-        # confirmed via @code_warntype -- taxing every recursive call in this, the default and
-        # documented-"30-40x faster" RecursivePsiOut hot path, with a dynamic dispatch/union-split
+        # confirmed via @code_warntype -- taxing every recursive call in this hot path with a dynamic dispatch/union-split
         # that a Float64 model never pays (0.0 already being a Float64 there).
         return zero(eltype(model.psi_out))
     end
@@ -445,8 +447,7 @@ end
 $(TYPEDSIGNATURES)
 
 Recursive function to calculate the psi_out for every grid cell that has grounded ice.
-We initialize psi_out to -1 since it is by definition positive semi-definite and hence we
-know that if a grid point has negative psi_out, it is still unvisited.
+A flag per cell (`routing_tape.seen`) marks the cells already visited.
 """
 function update_psi_out!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState)
 

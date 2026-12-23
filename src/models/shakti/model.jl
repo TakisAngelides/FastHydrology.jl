@@ -23,3 +23,7 @@ which Julia loads automatically once both packages are in scope (`using FastHydr
 struct ShaktiHydroModel{S} <: AbstractHydroModel
     sim::S
 end
+
+# Shakti's state lives in its own Simulation, not in a HydroState
+checkpoint_fields(::ShaktiHydroModel) =
+    throw(ArgumentError("save_checkpoint/load_checkpoint! do not cover Shakti: use the checkpoint_path and restart_path of Shakti.run!"))

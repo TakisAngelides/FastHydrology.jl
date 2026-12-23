@@ -23,11 +23,11 @@ struct KazmierczakParams{T <: AbstractFloat, D <: AbstractDissipationMelt, L <: 
     L_w             ::T    # Latent heat of fusion for ice [J/kg]
     n               ::T    # Glen's flow law exponent (typically 3)
     h_b             ::T    # Typical bed obstacle height [m]
-    alpha           ::T    # Power law exponent for hydraulic transmissivity (m-scale)
-    beta            ::T    # Power law exponent for hydraulic transmissivity (opening/closing)
+    alpha           ::T    # Power law exponent of the cross-section in Q = K S^alpha |grad(phi)|^(beta - 1)
+    beta            ::T    # Power law exponent of the hydraulic gradient in Q = K S^alpha |grad(phi)|^(beta - 1)
     f               ::T    # Darcy-Weisbach friction factor. Shared by K24's own conduit closure (folded into K, see AbstractConduitConductivity, which drives S_inf/H/N_inf) and DarcyWeisbachThickness's sheet-flow inversion (used directly) -- one parameter, not two, since both derive from the same Darcy-Weisbach physics (Schoof 2010/Clarke 1996)
-    F_till          ::T    # Till compressibility/yield factor for soft-bed transition
-    Q_c             ::T    # Threshold discharge for laminar-to-turbulent transition [m3/s]
+    F_till          ::T    # Geometry factor of a conduit in till: its width is F_till sqrt(S_inf)
+    Q_c             ::T    # Conduit flux at which the film over a soft bed becomes a canal (K24 Eq. 9) [m3/s]
     drainage_mode   ::M    # BothDrainage()/EfficientOnly()/InefficientOnly(): which opening terms update_N_inf! includes and which effective Q_c update_H! uses -- see AbstractDrainageMode
     H_0             ::T    # Thickness of canals for soft bed deformation [m]
     l_c             ::T    # Distance between conduits [m]
@@ -48,7 +48,7 @@ struct KazmierczakParams{T <: AbstractFloat, D <: AbstractDissipationMelt, L <: 
     gradient_discretization ::GD                              # CentredGradient() or FaceGradient() (default follows routing_scheme): stencil of the gradient magnitudes -- see AbstractGradientDiscretization
     potential_weight ::PW                       # GroundedIce() (default) or GroundedMask(): which cells have a meaningful potential (model.phi_weight) for the smoothing, the true gradient and the face dissipation -- see AbstractPotentialWeight
     friction_discretization ::FD                              # CellCentredFriction() (default) or StaggeredFriction(ux, uy) -- see AbstractFrictionDiscretization
-    psi_out_algorithm ::P  # RecursivePsiOut() or IterativePsiOut(): which flow-routing implementation resolve_q! uses to compute psi_out each sweep
+    psi_out_algorithm ::P  # TapedPsiOut() (default), RecursivePsiOut(), IterativePsiOut() or TopologicalPsiOut(): which flow-routing implementation resolve_q! uses to compute psi_out each sweep
     max_dissipation_iters ::Int  # Safety cap on the number of Picard iterations for the dissipation melt term in update_q!
     dissipation_rtol       ::T    # Relative tolerance on q for the dissipation melt term's Picard iteration to be considered converged
     dissipation_melt        ::D    # DissipationMeltOn() or DissipationMeltOff(): whether update_q! includes the |q * grad(phi0)| / L_w term
@@ -171,6 +171,9 @@ function Base.propertynames(model::KazmierczakHydroModel, private::Bool = false)
 end
 
 
+const KAZMIERCZAK_DEFAULT_L_W = 3.35e5 # Latent heat of fusion for ice [J/kg], as in K24, Kori-ULB and Aguamenti
+
+
 """
 $(TYPEDSIGNATURES)
 
@@ -206,12 +209,14 @@ viscosity of water [Pa s]). The (q, N) Picard loop is controlled by `max_qN_iter
 Unset, `qN_rtol` and `dissipation_rtol` are `1e-8` and `1e-12`, raised to `100 eps(T)` (about `1.2e-5`) when that is larger, i.e. for `Float32`, whose precision cannot reach the double-precision values (the loops would then run to their iteration caps every solve).
 
 The `psi_out_algorithm` keyword (`TapedPsiOut()` by default) selects which flow-routing
-implementation `resolve_q!` uses each sweep to compute psi_out -- see the `AbstractPsiOutAlgorithm`
-docstring (psi_out.jl) for the `RecursivePsiOut`/`IterativePsiOut` speed-vs-stack-robustness trade-off.
+implementation `resolve_q!` uses each sweep to compute psi_out. The default records the traversal of
+`RecursivePsiOut` once and replays it, with the same result bit for bit -- see the `AbstractPsiOutAlgorithm`
+docstring (psi_out.jl).
 
 The `conduit_conductivity` keyword (`Werder2013Conductivity()` by default) selects how the conductivity `K` of
 the conduits follows from `f`. The formula published in K24 (`Schoof2010Conductivity()`) makes `K` 1.45 times too
-large; pass it to reproduce published K24 or Kori-ULB results -- see the `AbstractConduitConductivity` docstring.
+large; it is the first thing to pass to reproduce published K24 or Kori-ULB results. The `AbstractConduitConductivity`
+docstring lists the other options that differ.
 
 The `water_thickness_algorithm` keyword (`DarcyWeisbachThickness()` by default) selects which closure
 `update_W!` uses to compute the reportable `state.W` -- see the `AbstractWaterThicknessAlgorithm`
@@ -288,8 +293,6 @@ Works with any concrete subtype of AbstractHydroGrid -- changing the grid does n
 - `i_eb` (keyword): water reaching the bed from above, not melted there [kg/m^2/s];
   `nothing` (default) means zero
 """
-const KAZMIERCZAK_DEFAULT_L_W = 3.34e5 # Latent heat of fusion for ice [J/kg]
-
 function KazmierczakHydroModel(
     grid::AbstractHydroGrid,
     kappa_in::AbstractArray{<:AbstractFloat},
@@ -305,16 +308,16 @@ function KazmierczakHydroModel(
     L_w           = KAZMIERCZAK_DEFAULT_L_W,       # Latent heat of fusion for ice [J/kg]
     glen_n        = 3.0,                          # n: Glen's flow law exponent (typically 3)
     bed_bump_height = 0.1,                        # h_b: typical bed obstacle height [m]
-    flux_W_exponent = 5/4,                        # alpha: power law exponent for hydraulic transmissivity (m-scale)
-    flux_grad_exponent = 3/2,                     # beta: power law exponent for hydraulic transmissivity (opening/closing)
+    flux_W_exponent = 5/4,                        # alpha: exponent of the cross-section in Q = K S^alpha |grad(phi)|^(beta - 1)
+    flux_grad_exponent = 3/2,                     # beta: exponent of the gradient in the same law
     f             = 0.1,                          # Darcy-Weisbach friction factor -- shared between K (S_inf/H/N_inf) and DarcyWeisbachThickness, not a separate value for each; see KazmierczakParams' field comment
     conduit_conductivity = Werder2013Conductivity(), # Werder2013Conductivity()/Schoof2010Conductivity(): how K follows from f. Pass Schoof2010Conductivity() to reproduce published K24/Kori-ULB results -- see AbstractConduitConductivity
-    F_till        = 1.1,                          # Till compressibility/yield factor for soft-bed transition
-    Q_c           = 1.0,                          # Threshold discharge for laminar-to-turbulent transition [m3/s]
+    F_till        = 1.1,                          # Geometry factor of a conduit in till: its width is F_till sqrt(S_inf)
+    Q_c           = 1.0,                          # Conduit flux at which the film over a soft bed becomes a canal (K24 Eq. 9) [m3/s]
     drainage_mode = BothDrainage(),               # BothDrainage()/EfficientOnly()/InefficientOnly(): which opening terms update_N_inf! includes and which effective Q_c update_H! uses -- see AbstractDrainageMode
     H0_efficient  = 0.1,                          # H_0: thickness of canals for soft bed deformation [m]
     conduit_spacing = 10000.0,                    # l_c: distance between conduits [m]
-    water_viscosity = perYear2perSecond(1.8e-3),  # eta_w: dynamic viscosity of water [Pa s] -- matches KORI-ULB's own par.waterviscosity, not literal SI water viscosity
+    water_viscosity = 1.8e-3,                    # eta_w: dynamic viscosity of water [Pa s], read by LaminarThickness only. KORI-ULB's par.waterviscosity is this value divided by the seconds per year, because its flux is in m2/yr; q here is in m2/s
     W_min          = 0.0,                          # Minimum subglacial water layer thickness [m]; no floor by default -- pass 1e-8 for KORI-ULB's own Wdmin
     W_max          = Inf,                          # Maximum subglacial water layer thickness [m]; no ceiling by default -- pass 0.015 for KORI-ULB's own Wdmax
     water_thickness_algorithm = DarcyWeisbachThickness(), # ArealConduitThickness()/DarcyWeisbachThickness()/LaminarThickness(): which closure update_W! uses to compute state.W

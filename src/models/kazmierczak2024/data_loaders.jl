@@ -121,44 +121,50 @@ end
 """
 $(TYPEDSIGNATURES)
 
-KORI-ULB's own basal melt rate from a Kazmierczak et al. (2024) `.mat` file, as a mass rate per unit area
-[kg m⁻² s⁻¹], for comparison with the melt rate `KazmierczakHydroModel` builds from the terms returned by
+KORI-ULB's own basal melt rate from a Kazmierczak et al. (2024) `.mat` file (stored in metres of ice per year), as a
+mass rate per unit area [kg m⁻² s⁻¹], for comparison with the melt rate `KazmierczakHydroModel` builds from the terms returned by
 [`load_Kazmierczak`](@ref). Not an input to the model.
 """
 function load_Kazmierczak_melt(path::String)
     data = matread(path)
-    # Stored per year and as a water-equivalent thickness rate (mdot/rho_w), hence * 1000
-    return perYear2perSecond.(data["Bmelt"]) .* 1000
+    # Stored per year and in metres of ice: Kori-ULB divides the heat by L_w and its ice density `par.rho` (917)
+    par = get(data, "par", nothing)
+    rho_i = par isa AbstractDict && haskey(par, "rho") ? Float64(only(par["rho"])) : 917.0
+    return perYear2perSecond.(data["Bmelt"]) .* rho_i
 end
 
 
 """
 $(TYPEDSIGNATURES)
 
-Load an NCDatasets file from the yelmoxand return the processed fields needed for the simulation of the Kazmierczak et al 2024 hydrology model.
+Load a restart file (NetCDF) of Yelmo or yelmox and return the processed fields needed for the simulation of the Kazmierczak et al 2024 hydrology model.
 
 # Arguments
 - `path::String`: path to the `.nc` file.
 - `bed_rheology`: bed hardness rule used to compute `κ` (`:hard`, `:soft`, `:mixed`, or `:mixed_smooth`; default `:mixed_smooth`).
+- `G_missing`: geothermal heat flux [W m⁻²] for the cells where the file has none (`Q_geo = -9999`). The default `NaN`
+  makes the solve stop with an error if such a cell is grounded.
 
 # Returns
 - `Nx, Ny`: grid dimensions.
 - `xlims, ylims`: grid extent in meters (cell-centered, with half-cell padding to extend to grid edge faces).
 - `mask`: the [`HydroMask`](@ref): Yelmo's grounded ice (`f_ice*f_grnd > 0`) is `GROUNDED`, every other cell an
-  outlet, `LAND` where there is no ice on a bed at or above sea level and `OCEAN` otherwise (floating ice,
+  outlet, `LAND` where there is no ice on a bed at or above sea level (`z_sl`) and `OCEAN` otherwise (floating ice,
   open water).
 - `h`: ice thickness (m).
 - `b`: bed elevation (m).
-- `abs_v_b`: basal velocity magnitude (m/s).
-- `A_visc`: viscocity parameter in Glen's flow law.
+- `abs_v_b`: basal velocity magnitude (m/s) at the cell centres, Yelmo's `uxy_b` (the mean of the face velocities
+  `ux_b`/`uy_b` if the file has no `uxy_b`).
+- `A_visc`: rate factor in Glen's flow law at the ice base (Pa⁻³ s⁻¹), the lowest level of Yelmo's `ATT`.
 - `G`: geothermal heat flux into the bed (W m⁻²), Yelmo's `Q_geo`.
 - `q_T`: conductive heat flux from the bed into the ice (W m⁻²), Yelmo's `Q_ice_b`.
 - `tau_b`: basal shear stress magnitude (Pa), Yelmo's cell-centred `taub`, for
   `PrescribedFieldSlidingLaw(tau_b)`. Its frictional heat `tau_b*abs_v_b` approximates Yelmo's own `Q_b`,
   which Yelmo forms from the C-grid `taub_acx/acy` and `ux_b/uy_b`.
 - `κ`: bed hardness (0: hard, 1: soft).
+- `z_sl`: sea level (m), Yelmo's `z_sl` (0 if the file has none), for `HydroState(grid, mask, h, b; z_sl)`.
 """
-function load_yelmox(path::String; bed_rheology = :mixed_smooth)
+function load_yelmox(path::String; bed_rheology = :mixed_smooth, G_missing = NaN)
     # The file is closed once the fields are read, also if a variable is missing.
     return NCDataset(path) do ds
 
@@ -175,30 +181,43 @@ function load_yelmox(path::String; bed_rheology = :mixed_smooth)
         h = reshape(ds["H_ice"][:], Nx, Ny)
         b = reshape(ds["z_bed"][:], Nx, Ny)
         grounded = reshape(ds["f_ice"][:] .* ds["f_grnd"][:] .> 0.0, Nx, Ny)
-        mask = HydroMask(map((g, hc, bc) -> g ? GROUNDED : (hc <= 0 && bc >= 0) ? LAND : OCEAN, grounded, h, b))
-        ux_b = reshape(ds["ux_b"][:], Nx, Ny)
-        uy_b = reshape(ds["uy_b"][:], Nx, Ny)
-        # ux_b/uy_b carry a "units" = "m/yr" attribute in yelmox restart files (confirmed against
-        # test/Kaz24_antarctica/data/16km/yelmo_restart.nc), so the combined speed
+        z_sl = haskey(ds, "z_sl") ? reshape(ds["z_sl"][:], Nx, Ny) : zero(b)
+        mask = HydroMask(map((g, hc, bc, zc) -> g ? GROUNDED : (hc <= 0 && bc >= zc) ? LAND : OCEAN, grounded, h, b, z_sl))
+        # The velocities carry a "units" = "m/yr" attribute in yelmox restart files (confirmed against
+        # test/Kaz24_antarctica/data/16km/yelmo_restart.nc), so the speed
         # needs the same per-year -> per-second conversion applied to Bmelt in load_Kazmierczak above.
-        abs_v_b = perYear2perSecond.(reshape(hypot.(ux_b, uy_b), Nx, Ny))
+        abs_v_b = perYear2perSecond.(haskey(ds, "uxy_b") ? reshape(ds["uxy_b"][:], Nx, Ny) :
+                                     centred_speed(reshape(ds["ux_b"][:], Nx, Ny), reshape(ds["uy_b"][:], Nx, Ny)))
         # ATT (Glen's law rate factor) is also per-year: Yelmo.jl's own rate-factor constants are
         # explicitly documented in units of [1/yr / Pa^3] (src/mat/rate_factor.jl, e.g.
         # `_RF_GB_A0_1 = 1.25671e-5 [1/yr / Pa^3]`), confirming ATT itself comes out per-year -- the
         # same convention as ux_b/uy_b/bmb above, not the Pa^-n s^-1 SI this model expects.
-        A_visc = perYear2perSecond.(dropdims(mean(reshape(ds["ATT"][:], Nx, Ny, :), dims = 3), dims = 3))
+        # The conduits close by the creep of the ice at the bed, so the rate factor is that of the lowest level (zeta = 0),
+        # as in Kori-ULB and in Yelmo's own hydrology.
+        k_base = haskey(ds, "zeta") ? argmin(ds["zeta"][:]) : 1
+        A_visc = perYear2perSecond.(reshape(ds["ATT"][:], Nx, Ny, :)[:, :, k_base])
         # Q_geo/Q_ice_b are instantaneous heat fluxes, so unlike ux_b/ATT they need no per-year
         # conversion. Both are in mW m^-2 in Yelmo (Q_ice_b = Q_ice_b_now*1e3/sec_year in ice_enthalpy.f90),
         # so both are scaled to W/m^2. (Some older restarts label Q_ice_b "W m^-2"; the values, ~10^2 over
         # Antarctica, are mW m^-2.)
-        G = reshape(ds["Q_geo"][:], Nx, Ny) ./ 1000.0
+        Q_geo = reshape(ds["Q_geo"][:], Nx, Ny)
+        G = map(Q -> Q <= -999 ? oftype(Q / 1000.0, G_missing) : Q / 1000.0, Q_geo)
+        n_missing = count(grounded .& (Q_geo .<= -999))
+        n_missing > 0 && @warn "load_yelmox: $path has no geothermal heat flux (Q_geo = -9999) in $n_missing grounded cell(s); G is $G_missing W/m^2 there. Choose a value with the keyword `G_missing`."
         q_T = reshape(ds["Q_ice_b"][:], Nx, Ny) ./ 1000.0
         tau_b = reshape(ds["taub"][:], Nx, Ny)
 
         κ = initialize_κ(Nx, Ny, b; bed_rheology)
 
-        return Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, tau_b, κ
+        # z_sl last, so that code taking the first 13 values still works
+        return Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, tau_b, κ, z_sl
     end
 
 end
 
+
+# Speed at the cell centres from C-grid velocities: ux[i, j] is on the face between i and i + 1, uy[i, j] on that between
+# j and j + 1. The first row and column have no outer face; they take the one they have.
+function centred_speed(ux, uy)
+    return [hypot((ux[max(i - 1, 1), j] + ux[i, j]) / 2, (uy[i, max(j - 1, 1)] + uy[i, j]) / 2) for i in axes(ux, 1), j in axes(ux, 2)]
+end

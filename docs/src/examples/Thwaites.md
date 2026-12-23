@@ -45,7 +45,7 @@ Figures: K24 `q`, K24 `N`, HAB `N`. Colour bars are linear and start at 0, satur
 
 ## With stress coupling
 
-`coupling_length_kamb86 = 10`: stress-gradient coupling length of 10 ice thicknesses (Kamb, 1986). This is the setting of Fig. S3d in the supplementary material of [Kazmierczak et al. (2024)](https://doi.org/10.5194/tc-18-5887-2024). The melt rate, routing and other details of the options here are not exactly those of the paper, so the map differs in detail. The code can reproduce that figure exactly with the matching options (for example `routing_scheme = GDSWarner()`, see the Tutorial).
+`coupling_length_kamb86 = 10`: stress-gradient coupling length of 10 ice thicknesses (Kamb, 1986). This is the setting of Fig. S3d in the supplementary material of [Kazmierczak et al. (2024)](https://doi.org/10.5194/tc-18-5887-2024). The melt rate, routing and other details of the options here are not exactly those of the paper, so the map differs in detail. The code can reproduce that figure exactly with the matching options (`routing_scheme = GDSWarner()` and those listed under [`AbstractConduitConductivity`](@ref)).
 
 ```julia
 model10 = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;

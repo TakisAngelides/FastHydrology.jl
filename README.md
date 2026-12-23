@@ -14,6 +14,9 @@ basal sliding. It currently includes:
 - **K24**: the steady-state hydrology model of
   [Kazmierczak et al. (2024)](https://doi.org/10.5194/tc-18-5887-2024). It is the main model of this
   repository.
+- **Aguamenti** (v1.0, Gregov, Angelides, Scheiter and Kazmierczak, in preparation): extends K24 to
+  hard, soft and mixed beds, with sheets, channels and a till that stores water. The till and the
+  channels evolve in time.
 - **HAB**: the height-above-buoyancy parameterization, which assumes a direct
   hydraulic connection to the ocean at the grounding line
   (Sec. 2.1.1 of [Kazmierczak et al. 2022](https://doi.org/10.5194/tc-16-4537-2022)).
@@ -73,7 +76,7 @@ b       = [-200.0 - 2.0 * j for i in 1:Nx, j in 1:Ny]  # bedrock elevation [m]
 kappa   = zeros(Nx, Ny)                               # bed type: 0 = hard bed
 abs_v_b = fill(100.0 / (60^2 * 24 * 365.25), Nx, Ny)  # basal sliding speed [m/s] (100 m/a)
 A_visc  = fill(1e-24, Nx, Ny)                         # ice flow-law rate factor
-G       = fill(1e-6 * 3.34e5, Nx, Ny)                 # geothermal heat [W/m^2]
+G       = fill(1e-6 * 3.35e5, Nx, Ny)                 # geothermal heat [W/m^2]
 q_T     = zeros(Nx, Ny)                               # conductive heat into the ice [W/m^2]
 
 # Build the model and the state, then run the steady-state solve.

@@ -36,6 +36,9 @@ The sea level `z_sl` [m, datum of `b`] is 0 unless given: a number, or a field w
 in space (e.g. a regional sea level from a sea-level or GIA model). It sets the flotation test and the pressure of the
 water at `OCEAN` outlets in every model; a coupled driver updates `state.z_sl` in place, like `h` and `b`.
 
+`h`, `b` and `z_sl` need a finite value in every cell, also outside the grounded ice: fill gaps (NaN) in the data before
+the solve, which stops with an error otherwise (see [`check_inputs`](@ref FastHydrology.check_inputs)).
+
 Works with any concrete subtype of AbstractHydroGrid -- changing the grid does not require changing this constructor.
 
 # Arguments

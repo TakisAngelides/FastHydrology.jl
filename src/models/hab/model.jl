@@ -38,17 +38,27 @@ Works with any concrete subtype of AbstractHydroGrid -- changing the grid does n
 # Arguments
 
 - `grid::AbstractHydroGrid`: grid of the simulation
+
+# Keywords
+
+The defaults are the values of Kazmierczak et al (2022). A host model passes its own densities, so that `N` refers to
+the same flotation as its ice.
+
+- `rho_sw = 1027`, `rho_i = 917`: density of sea water and ice [kg/m3]
+- `g = 9.81`: gravitational acceleration [m/s2]
+- `P_w = 0.96`: water pressure coefficient (below their Eq. 3); 1 is the height above buoyancy of Kazmierczak et al (2024)
+- `N_min = 0`: lower bound of `N` [Pa]
 """
-function HABHydroModel(grid::AbstractHydroGrid)
+function HABHydroModel(grid::AbstractHydroGrid; rho_sw = 1027.0, rho_i = 917.0, g = 9.81, P_w = 0.96, N_min = 0.0)
 
     T = typeof(grid.dx)
 
     # Physical constants
-    rho_sw = T(1027.0)
-    rho_i  = T(917.0)
-    g      = T(9.81)
-    P_w    = T(0.96)
-    N_min  = zero(T)
+    rho_sw = T(rho_sw)
+    rho_i  = T(rho_i)
+    g      = T(g)
+    P_w    = T(P_w)
+    N_min  = T(N_min)
 
     # Effective pressure fields
     Po  = alloc_field(grid)

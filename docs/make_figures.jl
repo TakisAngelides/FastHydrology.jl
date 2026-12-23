@@ -102,10 +102,10 @@ function load_drangdrung(dx)
 end
 
 load_kazmierczak_thwaites() = load_Kazmierczak(joinpath(ROOT, "test/Kazmierczak et al 2024/input/Kazmierczak2024/THWAITES2km_m3_HAB_toto.mat"))
-drop_tau_b(t) = (t[1:11]..., t[13])    # load_yelmox returns tau_b before kappa
+drop_tau_b(t) = (t[1:11]..., t[13])    # the loaders return tau_b before kappa
 
 # ------------------------------------------------------------------------------------------------
-function run_case(key, title, (Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, kappa); transpose_data, ice_sheet = false, tau_b = nothing, q_pct = 0.99, extra_kamb = nothing)
+function run_case(key, title, (Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, kappa); transpose_data, ice_sheet = false, tau_b = nothing, z_sl = 0.0, q_pct = 0.99, extra_kamb = nothing)
     grid  = ArrayHydroGrid(Nx, Ny, xlims, ylims)
     grounded = mask .== GROUNDED
     sliding_law = tau_b === nothing ? NoFrictionSlidingLaw() : PrescribedFieldSlidingLaw(grid, tau_b)
@@ -113,13 +113,13 @@ function run_case(key, title, (Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc
                                            coupling_length_kamb86 = 0.0, dissipation_verbose = false,
                                            sliding_law, kw...)
 
-    state = HydroState(grid, mask, h, b)
+    state = HydroState(grid, mask, h, b; z_sl)
     model = build()
     sim = SteadyStateSimulation(model, grid, state)
     run!(sim)                      # compile
     t = @elapsed run!(sim)
 
-    state_hab = HydroState(grid, mask, h, b)
+    state_hab = HydroState(grid, mask, h, b; z_sl)
     run!(SteadyStateSimulation(HABHydroModel(grid), grid, state_hab))
 
     # ice sheets and Thwaites: q in m2/s, magma. Helheim and Drang Drung: q in 1e4 m2/a, viridis
@@ -134,7 +134,7 @@ function run_case(key, title, (Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc
     plot("$(key)_N",   state.N ./ 1e6, "$title: effective pressure N [MPa]", N_range, :viridis)
     plot("$(key)_HAB", state_hab.N ./ 1e6, "$title: HAB effective pressure N [MPa]", N_range, :viridis)
     if extra_kamb !== nothing      # same case with the stress coupling switched on, q only
-        state_k = HydroState(grid, mask, h, b)
+        state_k = HydroState(grid, mask, h, b; z_sl)
         model_k = build(coupling_length_kamb86 = extra_kamb)
         run!(SteadyStateSimulation(model_k, grid, state_k))
         plot("$(key)_kamb$(Int(extra_kamb))_q", model_k.q .* q_scale, "$title, coupling length $(Int(extra_kamb)) ice thicknesses: water flux q [$q_unit]", q_range, q_cmap)
@@ -149,7 +149,7 @@ want(k) = keys_wanted === nothing || k in keys_wanted
 for (key, title, path) in YELMO_RUNS
     want(key) || continue
     t = load_yelmox(path)
-    run_case(key, title, (t[1:10]..., zeros(size(t[11])), t[13]); transpose_data = false, ice_sheet = true, tau_b = t[12], q_pct = 0.90)   # the ice-sheet q colours saturate at the 90th percentile
+    run_case(key, title, (t[1:10]..., zeros(size(t[11])), t[13]); transpose_data = false, ice_sheet = true, tau_b = t[12], z_sl = t[14], q_pct = 0.90)   # the ice-sheet q colours saturate at the 90th percentile
 end
 if want("Thwaites")    # q_T from the source model, friction heat from its tau_b
     t = load_kazmierczak_thwaites()

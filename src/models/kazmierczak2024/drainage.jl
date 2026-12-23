@@ -11,7 +11,7 @@ $(TYPEDSIGNATURES)
 Trait controlling which opening terms `update_N_inf!` includes in Eq. (5b)/(6a) of Kazmierczak et al
 2024, and which `Q_c` `update_H!` uses in Eq. (9) -- i.e. whether the model is left free to switch
 between efficient and inefficient drainage (the paper's default behaviour) or is forced to produce
-one or the other throughout, as in the paper's Sect. 3.2. Stored as a type parameter and resolved by
+one or the other throughout, as in the paper's Sect. 2.2.4. Stored as a type parameter and resolved by
 multiple dispatch, the same pattern as `AbstractDissipationMelt` and `AbstractPsiOutAlgorithm`.
 
 - `BothDrainage()` (default): both the sliding-over-obstacles opening term (||v_b||h_b, inefficient)
@@ -26,14 +26,26 @@ multiple dispatch, the same pattern as `AbstractDissipationMelt` and `AbstractPs
   film/inefficient case (H_soft -> sqrt(S_inf)/F_till) everywhere.
 
 Note the Q_c -> 0 / Q_c -> Inf assignment above is the *corrected* version of the paper's own Sect.
-3.2 description (as published, it prescribes Q_c = Inf for the entirely-efficient case and Q_c = 0
+2.2.4 description (as published, it prescribes Q_c = Inf for the entirely-efficient case and Q_c = 0
 for the entirely-inefficient case); the authors confirmed by email that this is a typo and the two
 are swapped, which also matches Eq. (9) directly -- the exp(-Q/Q_c) limits above only work out this
 way around.
 """
 abstract type AbstractDrainageMode end
+
+"""
+Efficient and inefficient drainage, by the local water flux (default). See [`AbstractDrainageMode`](@ref).
+"""
 struct BothDrainage    <: AbstractDrainageMode end
+
+"""
+Efficient drainage (channels, canals) everywhere. See [`AbstractDrainageMode`](@ref).
+"""
 struct EfficientOnly   <: AbstractDrainageMode end
+
+"""
+Inefficient drainage (cavities, films) everywhere. See [`AbstractDrainageMode`](@ref).
+"""
 struct InefficientOnly <: AbstractDrainageMode end
 
 

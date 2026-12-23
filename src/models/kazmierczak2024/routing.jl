@@ -4,7 +4,7 @@
 
 # Flux-routing schemes of Le Brocq, Payne & Siegert (2006, Computers & Geosciences 32, 1780-1795,
 # https://doi.org/10.1016/j.cageo.2006.05.003), selected by `model.routing_scheme` -- see
-# `AbstractRoutingScheme` below. The default `GDSWarner()` keeps its original code path
+# `AbstractRoutingScheme` below. K24's original `GDSWarner()` keeps its original code path
 # (`record_routing_tape_kernel!` reading the smoothed gradient directly); every other scheme is
 # expressed as per-cell outflow fractions `W[d, i, j]` to the neighbour in direction `d`
 # (`ROUTE_OFFSETS`), which the generic tape recorder below and the face-flux diagnostics use.
@@ -34,7 +34,8 @@ potential itself (then filled), rather than to its gradient components -- the sa
 smoothing commutes with differentiation, but the routing then follows one surface. Warner and Quinn
 only ever send water downhill on that surface, so their routing graph has no cycles and the routed
 flux is conserved exactly (up to cells with no downhill neighbour, which a hollow fill removes -- use
-`PriorityFloodFill` with them). The GDS schemes can send water uphill on the filled potential (Le
+`PriorityFloodFill` with them). So does `Tarboton`, except that its flow direction follows a facet and not a face. The
+schemes that follow a gradient (`ModifiedTarboton` and the GDS schemes) can send water uphill on the filled potential (Le
 Brocq Sec. 3, Step 5), which is what creates routing cycles: on the Thwaites 2 km / GrIS 8 km / AIS
 16 km test data GDSWarner loses 3% / 8% / 34% of the positive basal melt in them, Warner none. Schemes
 other than `GDSWarner` need `psi_out_algorithm = TapedPsiOut()` (the default).
@@ -43,7 +44,8 @@ other than `GDSWarner` need `psi_out_algorithm = TapedPsiOut()` (the default).
 to `nothing`, meaning "the natural partner of `routing_scheme`": `PriorityFloodFill()`,
 `QFromFaceAverage()`, `FaceDissipation()` and `FaceGradient()` for `Warner`; `JacobiFill()`,
 `QFromOutflow()`, `CellCentredDissipation()` and `CentredGradient()` for the GDS schemes (so
-`routing_scheme = GDSWarner()` alone reproduces the original K24 set-up exactly); `PriorityFloodFill()`,
+`routing_scheme = GDSWarner()` alone gives the original K24 routing; for the other options of published K24
+results see [`AbstractConduitConductivity`](@ref)); `PriorityFloodFill()`,
 `QFromOutflow()`, `CellCentredDissipation()` and `CentredGradient()` for the other 8-neighbour
 schemes. Pass any of them explicitly to override.
 """
@@ -163,22 +165,20 @@ Build the routing potential and flow directions for `model.routing_scheme`, call
   of the ice.
 
 `abs_grad_phi0` (used by N and the dissipation melt) is always the gradient of the true potential.
-`smooth = false` skips the smoothing for this build (as `coupling_length_kamb86 = 0`); Aguamenti uses
-it where the coupling length is shorter than a grid cell.
 Both magnitudes (and `abs_grad_phi0_s` wherever it is unsmoothed) use `model.gradient_discretization`'s stencil.
 """
-function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, scheme::Union{GDSWarner, GDSTarboton}; smooth::Bool = true)
+function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, scheme::Union{GDSWarner, GDSTarboton})
     potential_filling!(model, grid, state)
     update_potential_gradients!(model, grid)
-    update_smoothed_potential_gradients!(model, grid, state; smooth)
+    update_smoothed_potential_gradients!(model, grid, state)
     if !(scheme isa GDSWarner) || needs_face_fluxes(model)
         compute_routing_weights!(model, grid, state)
     end
     return nothing
 end
 
-function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, ::Union{Warner, Quinn, Tarboton, ModifiedTarboton}; smooth::Bool = true)
-    if !smooth || model.longcoupwater == 0.0
+function prepare_routing!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, ::Union{Warner, Quinn, Tarboton, ModifiedTarboton})
+    if model.longcoupwater == 0.0
         model.phi0_filled .= model.phi0
     else
         kernel = coupling_kernel(model, grid, max(masked_mean(grid, state.h, state.mask), 10.0))
@@ -249,14 +249,16 @@ function routing_weights_kernel!(W, scheme, phi, sx, sy, mask, Nx, Ny, dx, dy)
         mask[i, j] == GROUNDED || continue
         cell_weights!(W, scheme, i, j, phi, sx, sy, mask, Nx, Ny, dx, dy)
         close_faces!(W, scheme, i, j, mask, Nx, Ny)
+        reroute_closed!(W, scheme, i, j, phi, sx, sy, mask, Nx, Ny, dx, dy)
     end
     return nothing
 end
 
 # Zero cell (i, j)'s shares through closed faces (`open_face`) and scale its other shares up so they
 # keep the same total. A cell whose receiving faces are all closed is left with none (a sink). The
-# Priority-Flood fill rules that out for the potential schemes: every grounded cell then has a lower
-# grounded or outlet neighbour. GDSWarner applies the same rule in `gds_share`.
+# Priority-Flood fill gives every grounded cell a lower grounded or outlet neighbour (across a face), so this
+# cannot happen for Warner and Quinn, which send water to all lower neighbours. Tarboton picks two, see
+# `reroute_closed!`. The gradient schemes may point elsewhere. GDSWarner applies the same rule in `gds_share`.
 @inline function close_faces!(W, scheme, i, j, mask, Nx, Ny)
     tot = kept = zero(eltype(W))
     @inbounds for d in 1:n_directions(scheme)
@@ -278,6 +280,18 @@ end
     return nothing
 end
 close_faces!(W, ::GDSWarner, i, j, mask, Nx, Ny) = nothing
+
+# Tarboton's facet leads to two neighbours only. Where both are closed the water goes to the open lower face
+# neighbours instead (Warner's shares), one of which the Priority-Flood fill guarantees.
+reroute_closed!(W, scheme, args...) = nothing
+@inline function reroute_closed!(W, ::Tarboton, i, j, phi, sx, sy, mask, Nx, Ny, dx, dy)
+    @inbounds for d in 1:8
+        W[d, i, j] > 0 && return nothing
+    end
+    cell_weights!(W, Warner(), i, j, phi, sx, sy, mask, Nx, Ny, dx, dy)
+    close_faces!(W, Warner(), i, j, mask, Nx, Ny)
+    return nothing
+end
 
 # GDS-Warner (current K24/KORI scheme): the smoothed gradient's component towards each of the 4
 # neighbours, i.e. at most two neighbours receive water. Identical to `gds_share` as used by the
@@ -420,7 +434,7 @@ end
 $(TYPEDSIGNATURES)
 
 Generic counterpart of `record_routing_tape_kernel!` for schemes expressed as outflow fractions `W`
-(everything except the default `GDSWarner`): the same explicit-stack traversal, in the same
+(everything except `GDSWarner`): the same explicit-stack traversal, in the same
 neighbour order, over the first `ndirs` directions of `ROUTE_OFFSETS`. Cell `c` receives
 `psi_out[n] * W[opposite(d), n]` from its neighbour `n` in direction `d`.
 """

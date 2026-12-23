@@ -35,9 +35,11 @@ for time-dependent forcing (e.g. `SeasonalMeltInput`), and only `run!`'s loop no
 sync -- calling `Shakti.step!` directly without also bumping it would silently reuse the same
 forcing time on every call.
 
-Intended for a coupled driver (e.g. an ice flow model) that owns its own timestep loop: update ice
-geometry into `sim.model.sim.state` (`zb`, `zs`, `H`, `mask`, ...) directly, call this, then read
-back e.g. `sim.model.sim.state.N` for the next ice flow step.
+Intended for a coupled driver (e.g. an ice flow model) that owns its own timestep loop: write the ice
+geometry into `sim.model.sim.state` as the bed `zb` and the surface `zs = zb + H + b` (`b` the water gap), call this,
+then read back e.g. `sim.model.sim.state.N` for the next ice flow step. Shakti computes `H` from them at every step, so
+writing `H` has no effect. Change the mask and the sea level with `Shakti.set_mask!` and `Shakti.set_sea_level!`, which
+also reset the water and the boundary pressure of the cells that change.
 """
 function FastHydrology.step!(sim::FastHydrology.TimeSimulation{<:FastHydrology.ShaktiHydroModel})
     shakti_sim = sim.model.sim

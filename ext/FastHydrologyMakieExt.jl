@@ -23,7 +23,11 @@ _ycenters(grid::AbstractHydroGrid) = ((1:grid.Ny) .- 0.5) .* grid.dy
 """
 $(TYPEDSIGNATURES)
 
-Visualize a scalar field `data` on coordinates `x`, `y`.
+Visualize a scalar field `data` on coordinates `x`, `y` (cell centres or cell edges): `x` belongs to the first dimension
+of `data` and `y` to the second.
+
+With `transpose_data = true` the second dimension is drawn horizontally, with its own coordinates `y`: pass `x`, `y` and
+`data` as they are, neither swapped nor transposed.
 """
 function FastHydrology.visualize_field(x, y, data;
         plot_title = "",
@@ -38,7 +42,12 @@ function FastHydrology.visualize_field(x, y, data;
     ax = Axis(fig[1, 1], xlabel = "x", ylabel = "y", title = plot_title, aspect = DataAspect())
 
     if transpose_data
-        data = data'
+        x, y, data = y, x, permutedims(data)
+    end
+    # Makie would stretch data of the wrong shape over the axes without a message
+    for (name, c, n) in (("horizontal", x, size(data, 1)), ("vertical", y, size(data, 2)))
+        c isa AbstractVector && !(length(c) in (n, n + 1)) &&
+            throw(ArgumentError("the $name axis has $(length(c)) coordinates for $n cells. If the field is transposed, pass it untransposed with transpose_data = true"))
     end
 
     # Robust colorrange: handles all-zero, all-NaN, and flat fields
@@ -49,7 +58,7 @@ function FastHydrology.visualize_field(x, y, data;
         else
             lo, hi = extrema(finite_vals)
             if lo ≈ hi
-                colorrange = iszero(lo) ? (-1.0, 1.0) : (lo * 0.9, lo * 1.1)
+                colorrange = iszero(lo) ? (-1.0, 1.0) : minmax(lo * 0.9, lo * 1.1)
             else
                 colorrange = (lo, hi)
             end
@@ -98,10 +107,10 @@ function FastHydrology.visualize_grid(grid::AbstractHydroGrid)
     Ny = grid.Ny
 
     quadrants = [
-        (1:5, Ny-4:Ny),     # top-left
-        (Nx-4:Nx, Ny-4:Ny), # top-right
-        (1:5, 1:5),          # bottom-left
-        (Nx-4:Nx, 1:5)       # bottom-right
+        (1:min(5, Nx), max(1, Ny-4):Ny),         # top-left
+        (max(1, Nx-4):Nx, max(1, Ny-4):Ny),      # top-right
+        (1:min(5, Nx), 1:min(5, Ny)),            # bottom-left
+        (max(1, Nx-4):Nx, 1:min(5, Ny))          # bottom-right
     ]
 
     titles = ["top left grid corner", "top right grid corner", "bottom left grid corner", "bottom right grid corner"]

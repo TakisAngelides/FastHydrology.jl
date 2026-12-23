@@ -99,11 +99,12 @@ $(TYPEDSIGNATURES)
 Trait controlling whether `update_q!` includes the sensible heat `Q_sens = ct*cw*rho_w*(q . grad(p_w))`
 in the water source (see `KazmierczakHydroModel`'s `sensible_heat` keyword): the heat that keeps the
 water at the pressure-melting point as it flows to a different water pressure `p_w = Po - N`
-(Werder et al. 2013, Eq. 8; Sommers et al. 2018). Water flowing toward lower pressure (the usual case)
+(Werder et al. 2013, Eq. 16; Sommers et al. 2018). Water flowing toward lower pressure (the usual case)
 has to be warmed, so the term is negative there and reduces the melt. Same compile-time on/off
 dispatch as `AbstractDissipationMelt`: the `sensible_heat` keyword is a `Bool`, stored as
 `SensibleHeatOn()`/`SensibleHeatOff()`. As `p_w` depends on `N`, turning it on solves `q` and `N`
-together in the joint `(q, N)` Picard loop (see `resolve_q!`).
+together in the joint `(q, N)` Picard loop (see `resolve_q!`). It changes the water source only, not the
+melt that opens the conduits (see [`update_N_inf!`](@ref)).
 """
 abstract type AbstractSensibleHeat end
 struct SensibleHeatOn  <: AbstractSensibleHeat end
@@ -223,11 +224,14 @@ between cells `j` and `j+1` (`acy`), both [m/s], size `(Nx, Ny)`. See
 - `quadrature = false` (faces): `tau_x u_x` is formed on each x-face and `tau_y u_y` on each y-face --
   both factors of each product live on that face -- and each is averaged from the cell's two faces to
   its centre: `Q = (P_x[i-1/2] + P_x[i+1/2])/2 + (P_y[j-1/2] + P_y[j+1/2])/2`, `P = beta_face u_face^2 >= 0`.
-  The energy-consistent staggered form (the same construction as `FaceDissipation`).
-- `quadrature = true`: Yelmo's own `qb_method = 2` (`calc_basal_heating_nodes`): the face velocities
-  and tractions are interpolated bilinearly to the 4 points of a 2x2 Gauss quadrature in the cell,
-  `|u||tau|` is formed there and averaged. Use this to reproduce the frictional heat Yelmo itself
-  uses in its ice-temperature solve.
+  The energy-consistent staggered form (the same construction as `FaceDissipation`), Yelmo's `qb_method = 1`.
+  Yelmo's default, `qb_method = 2`, smooths this heat and has the same total, but not the same map.
+- `quadrature = true`: the construction of Yelmo's `qb_method = 4` (`calc_basal_heating_nodes`): the face
+  velocities and tractions are interpolated bilinearly to the 4 points of a 2x2 Gauss quadrature in the
+  cell, `|u||tau|` is formed there and averaged. The tractions start from the cell-centred `tau_b`, so this
+  comes close to Yelmo's heat but does not equal it. For exactly the heat `Q_b` of Yelmo's
+  ice-temperature solve, use `CellCentredFriction` with `PrescribedFieldSlidingLaw(grid, tau)`,
+  `tau = Q_b / abs_v_b` where the ice slides and 0 where it does not.
 
 `beta` at a cell centre is `tau_b / max(|u_b|, u_floor)` (default `u_floor` 1e-3 m/yr, Yelmo's
 `ub_sq_min`). Faces on the domain edge use the one cell they have.

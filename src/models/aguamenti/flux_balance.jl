@@ -192,9 +192,18 @@ branch and `q_sn = 0`, as with `channels = false`.
 """
 function saddle_node_flux(p::AguamentiParams, kappa, Psi, u_b, A, D_s)
     (kappa >= 1 || !p.channels) && return zero(Psi), zero(Psi)
-    f = N -> total_flux(p, N, one(Psi), kappa, Psi, u_b, A, D_s)
-    N_m, q_m = log_brent_min(f, p.N_lo, p.N_hi, 2 * p.root_iters)
+    N_m, q_m = total_flux_minimum(p, one(Psi), kappa, Psi, u_b, A, D_s)
     return q_m, N_m
+end
+
+# Minimum of q_tot(N; chi) over N: (N_m, q_m). In Float64 for every grid type: at low N the total flux of a hard bed is
+# flat (the sheet is saturated), and in Float32 the search could take the round-off there for a slope and lose the minimum.
+function total_flux_minimum(p::AguamentiParams{Float64}, chi, kappa, Psi, u_b, A, D_s)
+    return log_brent_min(N -> total_flux(p, N, chi, kappa, Psi, u_b, A, D_s), p.N_lo, p.N_hi, 2 * p.root_iters)
+end
+function total_flux_minimum(p::AguamentiParams{T}, args...) where {T}
+    N_m, q_m = total_flux_minimum(in_float64(p), map(Float64, args)...)
+    return T(N_m), T(q_m)
 end
 
 
@@ -240,7 +249,7 @@ function flux_balance_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, 
     if p.channels && chi > 0 && kappa < 1 && q >= q_sn
         chi == 1 && return channelized_root(p, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = sn), true
         # A developing channel: the other elements carry the water that it does not carry yet
-        q_ch = developing_channel_flux(p, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn)
+        q_ch = developing_channel_flux(p, q, chi, kappa, Psi, u_b, A, D_s, q_sn; N_sn)
         return distributed_root(p, q - (1 - kappa) * q_ch, kappa, Psi, u_b, A, D_s, p_i), true
     elseif p.channels && chi > 0 && kappa < 1
         # A closing channel: the fraction chi of its flux, on the sheet side of the minimum of q_tot(N; chi)
@@ -268,9 +277,16 @@ $(TYPEDSIGNATURES)
 
 Flux `chi Q_h(N_1) / l_h` (per unit width of the hard bed) of a developing channel, `0 < chi < 1` and `q >= q_sn`: the
 fraction `chi` of the flux that the channel carries once developed, at the root `N_1` of `q_tot(N; chi = 1) = q`.
+
+`N_1` is not capped at the overburden `p_i`: under thin ice a developed channel carries its water at `N = p_i < N_1`, and
+the flux it carries is still `Q_h(N_1)/l_h`. With `Q_h(p_i)`, far smaller because `Q_h ~ N^15`, the channel would be left
+almost no water for any `chi < 1`, and the cell would stay uplifted until `chi` is exactly 1. The cap applies to the
+resulting `N` only ([`regime_pressure`](@ref)).
 """
-function developing_channel_flux(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i, q_sn; N_sn = nothing)
-    N_1 = channelized_root(p, q, one(chi), kappa, Psi, u_b, A, D_s, p_i; minimum = N_sn === nothing ? nothing : (N_sn, q_sn))
+function developing_channel_flux(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, q_sn; N_sn = nothing)
+    # N_1 lies below the pressure of a channel that carries all the water, which closes the bracket
+    N_max = channel_N_for_flux(p, q / (1 - kappa), Psi, A)
+    N_1 = channelized_root(p, q, one(chi), kappa, Psi, u_b, A, D_s, N_max; minimum = N_sn === nothing ? nothing : (N_sn, q_sn))
     return chi * channel_discharge(p, N_1, Psi, A) / p.l_h
 end
 
@@ -287,7 +303,7 @@ already known: the saddle node for `chi = 1`). Below the minimum (`q <= q_m`, no
 function closing_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = nothing)
     z = zero(q)
     f = N -> total_flux(p, N, chi, kappa, Psi, u_b, A, D_s)
-    N_m, q_m = minimum === nothing ? log_brent_min(f, p.N_lo, p.N_hi, 2 * p.root_iters) : minimum
+    N_m, q_m = minimum === nothing ? total_flux_minimum(p, chi, kappa, Psi, u_b, A, D_s) : minimum
     hi = min(N_m, p_i)
     q_m >= q && return hi                     # no root: held at the minimiser (where the channelized branch ended)
     f(p.N_lo) <= q && return z                # root below N_lo (uplift)
@@ -301,7 +317,7 @@ end
 function channelized_root(p::AguamentiParams, q, chi, kappa, Psi, u_b, A, D_s, p_i; minimum = nothing)
     z = zero(q)
     f = N -> total_flux(p, N, chi, kappa, Psi, u_b, A, D_s)
-    N_m, q_m = minimum === nothing ? log_brent_min(f, p.N_lo, p.N_hi, 2 * p.root_iters) : minimum
+    N_m, q_m = minimum === nothing ? total_flux_minimum(p, chi, kappa, Psi, u_b, A, D_s) : minimum
     q_m > q && return z                       # no root: a channel too small for this flux (uplift)
     N_m >= p_i && return p_i                  # the increasing side starts above the overburden
     f(p_i) <= q && return p_i                 # root at or above p_i
@@ -354,7 +370,7 @@ $(TYPEDSIGNATURES)
 `N` of a cell whose routed water reaches the ocean in fraction `marine` (the rest leaves on land):
 `marine * grounding_line_correction(N_inf) + (1 - marine) * N_land`. A cell that drains all to the ocean
 gets Eq. (20). The water that leaves on land gets, with `land_outlet = true` (default),
-`N_land = min(N_inf, max(phi0 - phi_land, N_f))`, or `N_land = N_inf` with `false` (manuscript v3)
+`N_land = min(N_inf, max(phi0 - phi_land, N_f))`, or `N_land = N_inf` with `false` (earlier versions of the manuscript),
 with `phi0 = rho_i g H + rho_w g B`: the water cannot drain to an outlet whose potential `phi_land` is
 higher than its own. Where the bed downstream is no higher than the cell's, `phi0 - phi_land >= p_i >= N_inf`
 and the limit is inactive, so both give `N_inf`. The blend keeps `N` continuous where the drainage divide between the outlets moves.

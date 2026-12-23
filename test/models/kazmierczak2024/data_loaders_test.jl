@@ -47,8 +47,8 @@
                 @test all(≈(5e4), tau_b)
             end
 
-            # KORI-ULB's own melt rate, for comparison only: per year, water equivalent
-            @test all(≈(perYear2perSecond(0.1) * 1000), load_Kazmierczak_melt(path))
+            # KORI-ULB's own melt rate, for comparison only: per year, in metres of ice
+            @test all(≈(perYear2perSecond(0.1) * 917), load_Kazmierczak_melt(path))
         end
     end
 
@@ -114,4 +114,76 @@
                 @test all(≈(2e4), tau_b)
             end
         end
+    end
+
+    # Fields that depend on i and j on a grid with Nx != Ny, every mask case, several levels: a transposed field, a
+    # swapped mask code or the wrong level fails here.
+    @testset "Loaders: orientation, mask, levels, sea level" begin
+        Nx, Ny = 6, 4
+        F(a) = [a * (10.0i + j) for i in 1:Nx, j in 1:Ny]
+        mktempdir() do dir
+            path = joinpath(dir, "yelmo.nc")
+            H, zb, zs = F(10.0), F(-1.0), fill(-25.0, Nx, Ny)
+            H[1, :] .= 0                                              # no ice: bed -11 .. -14, above the sea level of -25
+            H[2, 1] = 0; zs[2, 1] = 0.0                               # no ice, bed below the sea level
+            f_ice, f_grnd = Float64.(H .> 0), ones(Nx, Ny); f_grnd[3, 2] = 0      # (3, 2) floats
+            ux, uy = F(1.0), F(2.0)
+            ATT = cat(F(1e-18), F(5e-18), F(9e-18); dims = 3)
+            Q_geo = F(1.0); Q_geo[5, 3] = -9999.0; Q_geo[1, 1] = -9999.0          # one of the two is grounded
+            function write_file(path; extra = true)
+                NCDataset(path, "c") do ds
+                    defDim(ds, "xc", Nx); defDim(ds, "yc", Ny); defDim(ds, "zeta", 3)
+                    defVar(ds, "xc", collect(0.0:2.0:2(Nx - 1)), ("xc",)); defVar(ds, "yc", collect(5.0:3.0:(5.0 + 3(Ny - 1))), ("yc",))
+                    for (name, field) in (("f_ice", f_ice), ("f_grnd", f_grnd), ("H_ice", H), ("z_bed", zb), ("ux_b", ux), ("uy_b", uy),
+                                          ("Q_geo", Q_geo), ("Q_ice_b", F(3.0)), ("taub", F(100.0)))
+                        defVar(ds, name, field, ("xc", "yc"))
+                    end
+                    defVar(ds, "ATT", ATT, ("xc", "yc", "zeta"))
+                    if extra
+                        defVar(ds, "zeta", [0.0, 0.3, 1.0], ("zeta",)); defVar(ds, "uxy_b", F(7.0), ("xc", "yc")); defVar(ds, "z_sl", zs, ("xc", "yc"))
+                    end
+                end
+            end
+            write_file(path)
+            nx, ny, xlims, ylims, mask, h, b, v, A, G, q_T, tau_b, κ, z_sl =
+                @test_logs (:warn, r"no geothermal heat flux .* in 1 grounded") load_yelmox(path; G_missing = 0.05)
+            @test (nx, ny) == (Nx, Ny) && all(xlims .≈ (-1e3, 11e3)) && all(ylims .≈ (3.5e3, 15.5e3))
+            @test h == H && b == zb && z_sl == zs
+            @test tau_b == F(100.0) && q_T ≈ F(0.003)
+            @test v ≈ perYear2perSecond.(F(7.0))                      # the cell-centred speed of the file
+            @test A ≈ perYear2perSecond.(F(1e-18))                    # the level at the bed, not a mean over the levels
+            @test G[5, 3] == 0.05 && G[4, 2] ≈ 0.042
+            codes = fill(GROUNDED, Nx, Ny); codes[1, :] .= LAND; codes[2, 1] = OCEAN; codes[3, 2] = OCEAN
+            @test mask.codes == codes
+            # by default a missing heat flux is NaN, and the solve stops there
+            G_nan = (@test_logs (:warn,) load_yelmox(path))[10]
+            @test isnan(G_nan[5, 3]) && count(isnan, G_nan) == 2
+            grid = ArrayHydroGrid(Nx, Ny, xlims, ylims)
+            model = KazmierczakHydroModel(grid, κ, v, A, G_nan, q_T; coupling_length_kamb86 = 0.0, dissipation_verbose = false)
+            @test_throws r"G .* is NaN in 1 grounded cell" update_steady_state!(model, grid, HydroState(grid, mask, h, b; z_sl))
+
+            # without uxy_b, z_sl and zeta: speed from the faces, sea level 0, first level
+            old = joinpath(dir, "old.nc")
+            write_file(old; extra = false)
+            t = load_yelmox(old; G_missing = 0.05)
+            @test t[14] == zeros(Nx, Ny) && t[9] ≈ A
+            @test t[8][3, 3] ≈ perYear2perSecond(hypot((ux[2, 3] + ux[3, 3]) / 2, (uy[3, 2] + uy[3, 3]) / 2))
+            @test t[8][1, 1] ≈ perYear2perSecond(hypot(ux[1, 1], uy[1, 1]))
+
+            # Kori-ULB: x and y are swapped in the file
+            mat = joinpath(dir, "kori.mat")
+            K = fill(1.0, Nx, Ny); K[1, 1] = -1; K[2, 2] = 0; K[3, 3] = 3; K[4, 4] = 0
+            B, HK = F(-1.0), F(10.0); B[4, 4] = 5.0; HK[4, 4] = 0.0
+            matwrite(mat, Dict("H" => HK, "MASKo" => K, "B" => B, "ub" => F(1.0), "A" => F(1e-17), "Bmelt" => F(0.1), "G" => F(0.01),
+                "zeta" => [0.0 1.0], "tmp" => cat(F(-1.0), F(-0.5); dims = 3), "taudxy" => F(50.0), "par" => Dict("rho" => 910.0),
+                "x" => collect(0.0:3.0:3(Ny - 1)), "y" => collect(0.0:2.0:2(Nx - 1))))
+            nx, ny, xlims, ylims, mask, h, b, v, A, G, q_T, tau_b, κ = load_Kazmierczak(mat)
+            @test (nx, ny) == (Nx, Ny) && all(xlims .≈ (-1e3, 11e3)) && all(ylims .≈ (-1.5e3, 10.5e3))
+            @test h == HK && b == B && G == F(0.01) && tau_b == F(50.0)
+            @test v ≈ perYear2perSecond.(F(1.0)) && A ≈ perYear2perSecond.(F(1e-17))
+            codes = fill(GROUNDED, Nx, Ny); codes[1, 1] = OTHER_BASIN; codes[2, 2] = OCEAN; codes[3, 3] = OCEAN; codes[4, 4] = LAND
+            @test mask.codes == codes
+            @test load_Kazmierczak_melt(mat) ≈ perYear2perSecond.(F(0.1)) .* 910     # the file's own ice density
+        end
+        @test all(compute_lims([0.0, 1.0, 2.0], [6.0, 4.0, 2.0]) .== ((-0.5, 2.5), (1.0, 7.0)))   # descending y
     end

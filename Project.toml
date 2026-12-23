@@ -1,6 +1,6 @@
 name = "FastHydrology"
 uuid = "91547ff3-b885-4d35-ac59-f1ca93abc87d"
-version = "3.0.0"
+version = "3.1.0"
 authors = ["Takis Angelides"]
 
 [deps]
@@ -34,7 +34,7 @@ OffsetArrays = "1.17.0"
 Shakti = "1"
 SpecialFunctions = "2.7.2"
 Statistics = "1"
-julia = "1.10.10"
+julia = "1.11"
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

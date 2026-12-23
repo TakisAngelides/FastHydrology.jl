@@ -52,7 +52,9 @@ $(TYPEDSIGNATURES)
 Priority-Flood+epsilon filling of grounded cells (Barnes et al. 2014). `epsilon` [Pa] is the potential
 step added per cell across a filled pit or flat so it keeps a (tiny) downhill direction; the default
 1 Pa is ~0.1 mm of water head, negligible next to the ~1e3-1e5 Pa potential differences between
-neighbouring cells. See [`AbstractFillAlgorithm`](@ref).
+neighbouring cells. The step is never smaller than the spacing of the grid's floating-point numbers, which in
+`Float32` is 2 Pa above 16.8 MPa and 4 Pa above 33.6 MPa (ice thicker than about 1.9 and 3.7 km); in `Float64`
+it is always `epsilon`. See [`AbstractFillAlgorithm`](@ref).
 """
 struct PriorityFloodFill <: AbstractFillAlgorithm
     epsilon::Float64
@@ -233,7 +235,8 @@ Outlets (seeds) are the places water can leave the grounded hydrological system:
 `set_outlet_potential!`). `OTHER_BASIN` cells and the edge of the grid are closed, so they are not
 outlets. Starting from the lowest outlet, cells are visited in increasing order of (filled) potential;
 each newly reached grounded neighbour that is not higher than the cell it was reached from is raised
-to that cell's value plus `epsilon`. When the queue is empty every grounded cell has a path to an
+to that cell's value plus `epsilon`, or to the next floating-point number where `epsilon` is lost to
+round-off (Barnes et al.'s `NextAfter`). When the queue is empty every grounded cell has a path to an
 outlet along which the filled potential strictly decreases, so no grounded pit or flat is left -- in a
 single pass, O(n log n). Non-grounded cells keep their potential.
 
@@ -273,7 +276,7 @@ function fill_potential!(model::AbstractKazmierczakHydroModel, grid::AbstractHyd
             (closed[ni, nj] == 0 && grounded(ni, nj)) || continue
             closed[ni, nj] = 1
             if phi[ni, nj] <= pc
-                phi[ni, nj] = pc + epsilon
+                phi[ni, nj] = max(pc + epsilon, nextfloat(pc))     # Float32: pc + 1 Pa can round to pc
             end
             heap_push!(heap_p, heap_k, phi[ni, nj], Int32(ni + (nj - 1) * Nx))
         end
@@ -541,9 +544,9 @@ to the cell outside (the whole overburden next to `h = b = 0` padding) and sprea
 inward, creating the same spurious divides. Cells outside `w` within reach of the kernel get the
 weighted average; farther ones keep the unsmoothed components.
 """
-function update_smoothed_potential_gradients!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState; smooth::Bool = true)
+function update_smoothed_potential_gradients!(model::AbstractKazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState)
 
-    if !smooth || model.longcoupwater == 0.0
+    if model.longcoupwater == 0.0
         model.minus_grad_phi0_sx .= model.minus_grad_phi0_x
         model.minus_grad_phi0_sy .= model.minus_grad_phi0_y
         update_unsmoothed_gradient_magnitude!(model, grid, model.gradient_discretization)

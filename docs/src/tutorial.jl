@@ -63,7 +63,8 @@ Inputs `mask`/`h`/`b`, outputs `N` and `W` start at zero.
 
 The edge of the grid is closed too, so every grounded region needs an outlet. `HydroMask(codes)`
 checks the codes; `classify_mask(h, b; grounded, closed)` builds them from the geometry. A plain
-array is refused (before version 3, 1 meant grounded). `N = 0` off the `GROUNDED` cells.
+array is refused (before version 3, 1 meant grounded). `N` is a result on the `GROUNDED` cells only (0 elsewhere, except with HAB).
+Sea level: `HydroState(grid, mask, h, b; z_sl)`, a number or a field [m], 0 by default (`load_yelmox` returns it last).
 Update `state.h` / `state.b` / `state.mask` (the codes) in place between runs for a coupled ice model.
 =#
 state = HydroState(grid, mask, h, b)
@@ -72,7 +73,8 @@ state = HydroState(grid, mask, h, b)
 ## 4. Model
 Model:
 * `KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T; ...)`  routed water flux -> `N`, `W` (below)
-* `HABHydroModel(grid)`  height above buoyancy, `N` from geometry only, no options
+* `HABHydroModel(grid; rho_sw = 1027, rho_i = 917, g = 9.81, P_w = 0.96, N_min = 0)`  height above buoyancy, `N` from geometry only
+* `AguamentiHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T; ...)`  Aguamenti v1.0: sheet, channels, till; steady or in time with `step!(model, grid, state, dt)`, see its docstring
 * `ShaktiHydroModel(Shakti.Simulation)`  time-dependent, needs `import Shakti`, use `TimeSimulation` (step 5)
 
 ### Kazmierczak et al. 2024: every keyword
@@ -90,7 +92,7 @@ Defaults shown, all are set in the call below.
   * `PrescribedFieldSlidingLaw(grid, tau_b)`  fixed `tau_b` field (e.g. from the ice model)
   * `WeertmanSlidingLaw(C = , q = 1/3)`  `tau_b = C |u_b|^q`
   * `PowerPlasticSlidingLaw(c_till = , q = 1, u0 = 100 m/yr)`  N-dependent
-  * `RegularizedCoulombSlidingLaw(c_till = , q = 1/3, u0 = 100 m/yr)`  N-dependent
+  * `RegularizedCoulombSlidingLaw(c_till = , q = 1/3, u0 = 100 m/yr)`  N-dependent (`u0` of Yelmo; K24 and Joughin et al. 2019 use 300 m/yr)
   * `RegularizedCoulombFieldSlidingLaw(grid, c_till_field; q, u0)`  N-dependent, `c_till` varies in space
   * `ShaktiRegularizedCoulombSlidingLaw(grid, A_visc, C; n, lambda_coeff)`  N-dependent, matches Shakti
 * `friction_discretization = CellCentredFriction()`:
@@ -124,13 +126,13 @@ Defaults shown, all are set in the call below.
 * `bed_bump_height = 0.1`  `h_b` [m]
 * `flux_W_exponent = 5/4`  alpha, `flux_grad_exponent = 3/2`  beta
 * `f = 0.1`  Darcy-Weisbach friction factor
-* `conduit_conductivity = Werder2013Conductivity()`  `K` from `f`; `Schoof2010Conductivity()` for published K24 / Kori-ULB results (`K` 1.45 times too large)
-* `F_till = 1.1`  soft-bed till factor
-* `Q_c = 1.0`  laminar-turbulent discharge threshold [m3/s]
+* `conduit_conductivity = Werder2013Conductivity()`  `K` from `f`; `Schoof2010Conductivity()` for published K24 / Kori-ULB results (`K` 1.45 times too large; `?AbstractConduitConductivity` lists what else differs)
+* `F_till = 1.1`  geometry factor of a conduit in till (its width is `F_till sqrt(S)`)
+* `Q_c = 1.0`  conduit flux at which the film over a soft bed becomes a canal [m3/s]
 * `H0_efficient = 0.1`  canal thickness over soft bed [m]
 * `conduit_spacing = 10_000.0`  `l_c` [m]
-* `water_viscosity = perYear2perSecond(1.8e-3)`  `eta_w` (KORI-ULB's value)
-* `rho_w = 1000`, `rho_i = 917`, `g = 9.81`, `L_w = 3.34e5`
+* `water_viscosity = 1.8e-3`  `eta_w` [Pa s], only for `LaminarThickness`
+* `rho_w = 1000`, `rho_i = 917`, `g = 9.81`, `L_w = 3.35e5`
 * `rho_sw = 1028`  sea water density in the erf term, so `N = 0` at flotation (set `rho_sw = rho_w` for K24 Eq. 7 as written)
 
 **Limiters** (all off by default, KORI-ULB's values in brackets)
@@ -143,7 +145,7 @@ Defaults shown, all are set in the call below.
   * `LaminarThickness(gradient_convention = MeanGradient())`
   * `gradient_convention`: `MeanGradient()` domain mean, `LocalGradient()` per cell
 
-Every keyword is set below, most at their defaults (the ones marked "not default" are picks for this data).
+Every keyword but `potential_weight` (see `?AbstractPotentialWeight`) is set below, most at their defaults (the ones marked "not default" are picks for this data).
 `nothing` defaults are written out as what they resolve to for Warner routing.
 =#
 model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
@@ -177,8 +179,8 @@ model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
     Q_c = 1.0,
     H0_efficient = 0.1,
     conduit_spacing = 10_000.0,
-    water_viscosity = perYear2perSecond(1.8e-3),
-    rho_w = 1000.0, rho_sw = 1028.0, rho_i = 917.0, g = 9.81, L_w = 3.34e5,
+    water_viscosity = 1.8e-3,
+    rho_w = 1000.0, rho_sw = 1028.0, rho_i = 917.0, g = 9.81, L_w = 3.35e5,
     ## limiters (all off)
     q_min = 0.0, q_max = Inf, N_min = 0.0, W_min = 0.0, W_max = Inf,
     ## water thickness
@@ -190,7 +192,7 @@ model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, q_T;
 
 #=
 ## 5. Simulation
-* `SteadyStateSimulation(model, grid, state)`  K24 and HAB, solve from the current geometry
+* `SteadyStateSimulation(model, grid, state)`  K24, HAB and Aguamenti, solve from the current geometry
 * `TimeSimulation(model)`  `ShaktiHydroModel` only (owns its grid and state)
 =#
 sim = SteadyStateSimulation(model, grid, state)
@@ -218,7 +220,7 @@ run!(sim)
 * `model.mdot_total` [kg/m2/s] routed source
 * `model.Q_b`, `model.Q_diss`, `model.Q_sens` [W/m2]
 * `model.phi0` [Pa]
-* `freeze_on_capacity!(C, model, grid, state)` fills `C` with the freeze-on capacity [m/s ice]
+* `freeze_on_capacity!(C, model, grid, state)` fills `C` with the freeze-on capacity [m/s ice] (Aguamenti: a last argument `dt`, the host's step [s], adds the water the till can release)
 =#
 grounded = mask .== GROUNDED
 thick = grounded .& (model.Po .> 0)   # grounded cells with h = 0 have Po = 0 and N = 0
@@ -240,7 +242,8 @@ write_output!(writer, 1, 0.0, (N = state.N, W = state.W))
 close_output!(writer)
 
 # Checkpoint (all state fields plus step/time, atomic write):
-# `save_checkpoint(path, state, step, time)` and `load_checkpoint!(state, path) -> (step, time)`
+# `save_checkpoint(path, state, step, time)` and `load_checkpoint!(state, path) -> (step, time)`.
+# Aguamenti also carries its till and channels from step to step: add `; model` to both calls.
 save_checkpoint(joinpath(OUT, "example_simulation_ckpt.nc"), state, 1, 0.0)
 
 #=
@@ -251,10 +254,11 @@ Needs CairoMakie or another Makie backend.
 * `visualize_field(x, y, data; ...)`  same, on explicit coordinates
 * `mask_field(field, mask, value)`  set the cells that are not `GROUNDED` to `value` (e.g. `NaN`) before plotting
 =#
-visualize_field(grid, mask_field(perSecond2perYear.(model.q) ./ 10^4, mask, NaN)';
+## x and y are swapped in the file, hence transpose_data
+visualize_field(grid, mask_field(perSecond2perYear.(model.q) ./ 10^4, mask, NaN); transpose_data = true,
                 plot_title = "Water flux [10^4 m^2/a]", colormap = :viridis, display_flag = false, colorrange = (0, 10),
                 savefig_path = joinpath(OUT, "example_simulation_q.png"))
-visualize_field(grid, mask_field(state.N ./ 10^6, mask, NaN)';
+visualize_field(grid, mask_field(state.N ./ 10^6, mask, NaN); transpose_data = true,
                 plot_title = "Effective pressure [MPa]", colormap = :viridis, display_flag = false, colorrange = (0, 10),
                 savefig_path = joinpath(OUT, "example_simulation_N.png"))
 

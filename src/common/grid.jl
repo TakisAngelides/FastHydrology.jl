@@ -389,36 +389,40 @@ end
 $(TYPEDSIGNATURES)
 
 Return the maximum of `abs(a[i] - b[i])` over cells where `mask == GROUNDED`. Used to check convergence of
-fixed-point iterations (e.g. the dissipation-melt Picard loop in `update_q!`). Same fused,
-branchless reduction as `masked_mean` above -- see its docstring for why this beats precomputing a
-grounded-index list.
+fixed-point iterations (e.g. the dissipation-melt Picard loop in `update_q!`). NaN if any of these cells
+is NaN, so that an iteration with NaN never counts as converged. Same fused, branchless reduction as
+`masked_mean` above -- see its docstring for why this beats precomputing a grounded-index list.
 """
 function masked_max_abs_diff(grid::AbstractHydroGrid, a, b, mask)
     best = zero(eltype(a))
+    has_nan = false                      # kept apart: `v > best` is false for a NaN
     @inbounds @simd for i in eachindex(a, b, mask)
         m = mask[i] == GROUNDED
         v = ifelse(m, abs(a[i] - b[i]), zero(eltype(a)))
         best = ifelse(v > best, v, best)
+        has_nan |= isnan(v)
     end
-    return best
+    return has_nan ? oftype(best, NaN) : best
 end
 
 
 """
 $(TYPEDSIGNATURES)
 
-Return the maximum of `abs(field[i])` over cells where `mask == GROUNDED`. Paired with
-`masked_max_abs_diff` to build a relative convergence tolerance. Same fused, branchless reduction
+Return the maximum of `abs(field[i])` over cells where `mask == GROUNDED`, NaN if any of these cells is NaN.
+Paired with `masked_max_abs_diff` to build a relative convergence tolerance. Same fused, branchless reduction
 as `masked_mean` above -- see its docstring for why this beats precomputing a grounded-index list.
 """
 function masked_max_abs(grid::AbstractHydroGrid, field, mask)
     best = zero(eltype(field))
+    has_nan = false
     @inbounds @simd for i in eachindex(field, mask)
         m = mask[i] == GROUNDED
         v = ifelse(m, abs(field[i]), zero(eltype(field)))
         best = ifelse(v > best, v, best)
+        has_nan |= isnan(v)
     end
-    return best
+    return has_nan ? oftype(best, NaN) : best
 end
 
 

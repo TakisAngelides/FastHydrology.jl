@@ -11,5 +11,9 @@ The model essentially assumes that ocean water infiltrates the ice sheet from th
 is below sea level.
 """
 function update_steady_state!(model::HABHydroModel, grid::AbstractHydroGrid, state::HydroState)
+    check_inputs(model, grid, state)
     update_N!(model, grid, state)
 end
+
+# Every cell on its own: only the grounded ones need values.
+check_inputs(::HABHydroModel, grid::AbstractHydroGrid, state::HydroState) = check_geometry(state; everywhere = false)

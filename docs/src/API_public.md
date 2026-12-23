@@ -1,8 +1,7 @@
 # API Reference
 
-This page documents every exported name in FastHydrology.jl. It mirrors the "Package structure"
-section of the [README](https://github.com/TakisAngelides/FastHydrology.jl#package-structure):
-the package is built around four abstractions -- **grid**, **model**, **state**, and
+This page documents every exported name in FastHydrology.jl.
+The package is built around four abstractions -- **grid**, **model**, **state**, and
 **simulation** -- plus the functions that operate on them. If you are looking for a narrative
 introduction instead, start with the [Quick start](@ref) on the front page or the [Tutorial](@ref).
 
@@ -53,7 +52,7 @@ overwrite_where!
 
 An [`AbstractHydroModel`](@ref) holds everything specific to one subglacial hydrology
 parameterization: physical constants and the mutable fields the model needs (geometric potential,
-water flux, effective pressure, etc.), all sized to match a given grid. Two models are provided:
+water flux, effective pressure, etc.), all sized to match a given grid. Four models are provided, two of them steady-state:
 
 - [`KazmierczakHydroModel`](@ref) -- the fast, simplified model of
   [Kazmierczak et al. 2024](https://doi.org/10.5194/tc-18-5887-2024), which routes distributed
@@ -65,12 +64,12 @@ water flux, effective pressure, etc.), all sized to match a given grid. Two mode
   (`sensible_heat = true`, off by default; it depends on `N` through `p_w = Po - N`, so it is solved in
   the joint `(q, N)` loop). It can also include a
   frictional-heating term `tau_b*v_b` (Eq. 3 of the paper) via the `sliding_law` keyword -- see
-  [Sliding Laws](@ref). The flux-routing sweep itself has three interchangeable implementations,
+  [Sliding Laws](@ref). The flux-routing sweep itself has four implementations,
   selected with the `psi_out_algorithm` keyword, and the reportable water layer thickness
   `state.W` has three selectable closures, selected with the `water_thickness_algorithm` keyword
   -- see [Water Flux](@ref) for both. Its numerical-safety bounds (`W_min`/`W_max`/`q_min`/`q_max`/`N_min`)
   default to no-op values rather than KORI-ULB's own (still available as explicit opt-ins);
-  `longcoupwater` has no such no-op default and warns if left unspecified -- see
+  `coupling_length_kamb86` has no such no-op default and warns if left unspecified -- see
   [`KazmierczakHydroModel`](@ref)'s own docstring for the numerical-stability reasoning behind
   each.
 - [`HABHydroModel`](@ref) -- the simpler "height above buoyancy" parameterization from
@@ -218,19 +217,23 @@ updates. For a [`TimeSimulation`](@ref), `run!` and [`step!`](@ref) are the two 
 `run!` hands the whole time loop to the model (for [`ShaktiHydroModel`](@ref), delegating to
 `Shakti.run!`), while `step!` advances a single timestep, meant for a caller (e.g. a coupled ice
 flow model) that owns its own timestep loop and needs to update geometry between hydrology steps.
-Both are stubs with no methods in `FastHydrology`'s core -- the methods that make
-[`ShaktiHydroModel`](@ref) actually runnable are added by the `FastHydrologyShaktiExt` package
+[`step!`](@ref) also advances an [`AguamentiHydroModel`](@ref) by one time step,
+`step!(model, grid, state, dt)`. The methods that make [`ShaktiHydroModel`](@ref) runnable are added by the `FastHydrologyShaktiExt` package
 extension once `Shakti` is loaded (see [Shakti](@ref Shakti-example)).
+
+Every solve of K24, HAB and Aguamenti first checks its inputs for gaps and stops with an error that names the field and
+the first cell, since a single NaN would otherwise spread over the grid with the water and the smoothing.
 
 ```@docs
 run!
 step!
 update_steady_state!
+FastHydrology.check_inputs
 ```
 
 ## Output & Checkpointing
 
-FastHydrology's own models are steady-state (see [Model](@ref)) and own no internal time loop, so
+FastHydrology's own models (see [Model](@ref)) own no internal time loop, so
 periodic output/checkpointing is a manually-driven utility rather than a keyword baked into
 [`run!`](@ref) -- a caller's own loop (typically a coupled driver, e.g. an ice-flow model calling
 `run!` once per iteration) decides when to call [`write_output!`](@ref)/[`save_checkpoint`](@ref).
@@ -238,7 +241,8 @@ periodic output/checkpointing is a manually-driven utility rather than a keyword
 an unlimited `time` dimension, flushed to disk on every write, so a killed run keeps every slice
 written before the kill. [`save_checkpoint`](@ref)/[`load_checkpoint!`](@ref) separately save/
 restore a full [`AbstractHydroState`](@ref)'s fields (generic over any subtype via `fieldnames`),
-so a restarted driver can resume its own loop at the right step/time. See
+so a restarted driver can resume its own loop at the right step/time. [`AguamentiHydroModel`](@ref)
+also carries its till and channel state from step to step: pass it as `model` to both. See
 the [Tutorial](@ref) for a runnable pattern, and
 [`AbstractOutputWriter`](@ref)'s docstring for why [`TimeSimulation`](@ref)'s only model
 ([`ShaktiHydroModel`](@ref)) doesn't need this -- `Shakti.run!` already has its own equivalent
@@ -265,19 +269,20 @@ output, and how an effective-pressure-dependent sliding law (see [Sliding Laws](
 same loop to solve for `q` and `N` jointly.
 
 The `psi_out` sweep itself -- how much water flows out of each grid cell, following Le Brocq et
-al. 2009's flow-routing algorithm -- has three implementations selected via `model.psi_out_algorithm`
+al. 2006's flow-routing algorithm -- has four implementations selected via `model.psi_out_algorithm`
 ([`AbstractPsiOutAlgorithm`](@ref), set with the `psi_out_algorithm` keyword on
 [`KazmierczakHydroModel`](@ref)), which [`route_psi_out!`](@ref) dispatches on each sweep.
-[`RecursivePsiOut`](@ref) ([`accumulate_psi_out!`](@ref)/[`update_psi_out!`](@ref), the default) and
+The default, [`TapedPsiOut`](@ref) ([`update_psi_out_taped!`](@ref)), records the traversal of `RecursivePsiOut` once per
+solve and replays it every sweep: the same result bit for bit, without the recursion, and the only one that works with
+every routing scheme. The others only implement the original K24 routing, [`GDSWarner`](@ref).
+[`RecursivePsiOut`](@ref) ([`accumulate_psi_out!`](@ref)/[`update_psi_out!`](@ref)) and
 [`IterativePsiOut`](@ref) ([`update_psi_out_iterative!`](@ref), a stack-based rewrite) produce
 identical results, verified to match bit-for-bit on
 synthetic grids and on real Thwaites and pan-Antarctica datasets -- `RecursivePsiOut` is
 substantially faster (~30-40x, benchmarked on Thwaites 2km and pan-Antarctica 8km) but recurses as
 deep as the domain's longest flow-routing chain, which on real (non-toy) grids can exceed the
 calling process's stack size and crash with a `StackOverflowError`; `IterativePsiOut` has no such requirement (its
-"stack" is a heap-allocated `Vector`) at the cost of that slowdown, so prefer it for
-large/convoluted domains or when running under a constrained or unknown stack limit (CI, HPC job
-schedulers, etc.). [`TopologicalPsiOut`](@ref) is a different algorithm, not just a different
+"stack" is a heap-allocated `Vector`) at the cost of that slowdown. [`TopologicalPsiOut`](@ref) is a different algorithm, not just a different
 traversal of the same one: a single-pass topological sort (Kahn's algorithm) over the
 flow-direction dependency graph, exact only when that graph is acyclic. It is on every idealized
 synthetic test grid in this package's own test suite, but confirmed *not* reliably so on real
@@ -359,14 +364,14 @@ MeanGradient
 ## Effective Pressure
 
 Functions that compute effective pressure `N`, the quantity that couples subglacial water to basal
-sliding. `update_N!` is defined for both models (with different physics in each case); the
+sliding. `update_N!` is defined for K24 and HAB (with different physics in each case); the
 remaining functions are shared or model-specific sub-steps used to build it up.
 
 [`KazmierczakHydroModel`](@ref)'s `update_N_inf!`/`update_H!` additionally select which opening
 terms and effective `Q_c` to use via `model.drainage_mode` ([`AbstractDrainageMode`](@ref), set
 with the `drainage_mode` keyword): `BothDrainage` (the default) leaves the model free to
 switch between efficient and inefficient drainage automatically; `EfficientOnly`/
-`InefficientOnly` force it to one regime throughout, reproducing Sect. 3.2 of Kazmierczak
+`InefficientOnly` force it to one regime throughout, as in Sect. 2.2.4 of Kazmierczak
 et al 2024.
 
 Its `conduit_conductivity` keyword ([`AbstractConduitConductivity`](@ref)) selects how the conductivity
@@ -384,7 +389,12 @@ update_N_inf!
 update_Q!
 update_p_w!
 AbstractDrainageMode
+BothDrainage
+EfficientOnly
+InefficientOnly
 AbstractConduitConductivity
+Werder2013Conductivity
+Schoof2010Conductivity
 ```
 
 ## Data Loading

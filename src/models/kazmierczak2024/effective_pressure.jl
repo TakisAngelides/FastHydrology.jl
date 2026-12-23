@@ -81,6 +81,7 @@ uses, `state.h` (overburden `Po`), `state.mask` and `model.A_visc` (basal rate f
 place if they have changed since the last full update.
 """
 function N_from_ub!(model::KazmierczakHydroModel, grid::AbstractHydroGrid, state::HydroState, abs_v_b)
+    check_ub_inputs(model, state, abs_v_b)
     model.abs_v_b .= abs_v_b
     update_N!(model, grid, state)
     return state.N
@@ -206,8 +207,8 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Update the far-field conduit cross-sectional area S_inf using the Manning or
-Gauckler-Manning-Strickler flow law.
+Update the far-field conduit cross-sectional area S_inf from the conduit flux Q by the turbulent flow law
+`Q = K S^alpha |grad(phi0)|^(beta - 1)`; with the defaults alpha = 5/4 and beta = 3/2 this is the Darcy-Weisbach law.
 """
 function update_S_inf!(model::KazmierczakHydroModel, grid::AbstractHydroGrid)
 
@@ -239,6 +240,13 @@ $(TYPEDSIGNATURES)
 
 Update the far-field effective pressure N_inf based on conduit geometry and
 basal velocity, constrained by ice overburden pressure limits.
+
+This is Eq. (5b) of Kazmierczak et al 2024 with the lens-shaped conduit `L = S/H`. Their Eq. (6a) prints one `S_inf` too
+many in the denominator; the form here follows from their Eq. (5b) and has the units of a pressure.
+
+The melt that opens the conduit is that of the dissipated heat `Q |grad(phi0)|`. With `sensible_heat = true` the
+pressure-melting term changes the water source only, not this opening, so `N_inf` of an efficient conduit is then up to
+about 13 % too high.
 """
 function update_N_inf!(model::KazmierczakHydroModel, grid::AbstractHydroGrid)
 

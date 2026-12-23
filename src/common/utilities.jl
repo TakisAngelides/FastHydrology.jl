@@ -5,7 +5,8 @@ const METERS_PER_KILOMETER = 1000
 """
 $(TYPEDSIGNATURES)
 
-Compute the cell-centered grid limits with half-cell padding from coordinate vectors.
+Compute the cell-centered grid limits with half-cell padding from coordinate vectors. The coordinates may ascend or
+descend; the limits always ascend, so fields on descending coordinates have to be reversed to be plotted the right way round.
 
 # Arguments
 
@@ -13,8 +14,8 @@ Compute the cell-centered grid limits with half-cell padding from coordinate vec
 - `yc::AbstractArray`: the y values of the grid cell centers.
 """
 function compute_lims(xc::AbstractArray, yc::AbstractArray)
-    dx = xc[2] - xc[1]
-    dy = yc[2] - yc[1]
+    dx = abs(xc[2] - xc[1])
+    dy = abs(yc[2] - yc[1])
     xlims_raw = extrema(xc)
     ylims_raw = extrema(yc)
     xlims = (xlims_raw[1] - dx/2, xlims_raw[2] + dx/2)

@@ -10,10 +10,10 @@ import CairoMakie
 using Statistics: quantile
 
 path = "yelmo_restart.nc"    # one file per resolution
-Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, tau_b, kappa = load_yelmox(path)
+Nx, Ny, xlims, ylims, mask, h, b, abs_v_b, A_visc, G, q_T, tau_b, kappa, z_sl = load_yelmox(path)
 
 grid  = ArrayHydroGrid(Nx, Ny, xlims, ylims)
-state = HydroState(grid, mask, h, b)
+state = HydroState(grid, mask, h, b; z_sl)
 
 # K24, default settings, no stress coupling, no q_T, friction heat from tau_b
 model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, zero(q_T);
@@ -22,7 +22,7 @@ model = KazmierczakHydroModel(grid, kappa, abs_v_b, A_visc, G, zero(q_T);
 run!(SteadyStateSimulation(model, grid, state))
 
 # HAB
-state_hab = HydroState(grid, mask, h, b)
+state_hab = HydroState(grid, mask, h, b; z_sl)
 run!(SteadyStateSimulation(HABHydroModel(grid), grid, state_hab))
 
 q90 = quantile(model.q[mask .== GROUNDED], 0.9)
@@ -36,7 +36,7 @@ visualize_field(grid, mask_field(state_hab.N ./ 1e6, mask, NaN);
 
 Figures: K24 `q`, K24 `N`, HAB `N`. Colour bars are linear and start at 0. `q` saturates at the 90th percentile of the grounded cells, `N` at the 99th.
 
-The 8 km figures of `N` still use the conductivity published in K24 (`conduit_conductivity = Schoof2010Conductivity()`), which gives a higher K24 `N` than the default, by about 10 % on hard beds.
+The 8 km figures of `N` still use the conductivity published in K24 (`conduit_conductivity = Schoof2010Conductivity()`), which gives a higher K24 `N` than the default, by about 10 % on hard beds. All figures on this page still use the rate factor averaged over the ice depth and a sea level of 0; `load_yelmox` now returns the rate factor at the ice base, where the ice is softer, which gives a lower `N`.
 
 | Run | Grid | Grounded cells | K24 solve |
 |---|---|---|---|

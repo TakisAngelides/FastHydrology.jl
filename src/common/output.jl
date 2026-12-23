@@ -22,13 +22,13 @@ mechanism.
 
 # Notes
 
-FastHydrology's own models ([`KazmierczakHydroModel`](@ref)/[`HABHydroModel`](@ref)) are
-steady-state (see their docstrings): they have no internal time loop of their own for a writer to
-hook into automatically -- [`SteadyStateSimulation`](@ref) re-solves fresh from the current
-geometry on every [`run!`](@ref) call, and owns no loop across calls. An `AbstractOutputWriter` is
-instead meant to be driven directly from whichever loop owns the repeated `run!` calls -- typically
+FastHydrology's own models have no internal time loop for a writer to hook into automatically:
+[`KazmierczakHydroModel`](@ref) and [`HABHydroModel`](@ref) are steady-state, [`SteadyStateSimulation`](@ref)
+re-solves fresh from the current geometry on every [`run!`](@ref) call and owns no loop across calls, and
+[`AguamentiHydroModel`](@ref) advances by one time step per [`step!`](@ref) call. An `AbstractOutputWriter` is
+instead meant to be driven directly from whichever loop owns the repeated `run!` or `step!` calls -- typically
 a coupled driver's own timestep loop (e.g. an ice-flow model), which already decides when to call
-`run!`; call [`write_output!`](@ref) there too, at whatever interval that loop chooses.
+them; call [`write_output!`](@ref) there too, at whatever interval that loop chooses.
 
 [`TimeSimulation`](@ref) currently only wraps [`ShaktiHydroModel`](@ref), whose `run!` already
 delegates entirely to `Shakti.run!` -- which has its own, independent periodic-output/checkpoint
@@ -105,7 +105,7 @@ function _trim_output_after!(path::String, field_names::AbstractVector{Symbol}, 
         end
         return true
     end
-    trimmed && mv(tmp_path, path; force = true)
+    trimmed && Base.rename(tmp_path, path)
     return nothing
 end
 
@@ -168,13 +168,16 @@ Appends one time-slice to `writer`'s file: `fields[name]` for each `name` in `wr
 to disk immediately (`NCDatasets.sync`) so the write actually lands even if the process is killed
 right after this call returns -- the entire point of this writer.
 
-Every field is checked to be present before anything is written, so a missing field leaves the file
-untouched. An error during the writes themselves (e.g. a disk error) can still leave a partial slice.
+Every field is checked to be present and of the grid's size before anything is written, so a missing or
+transposed field leaves the file untouched. An error during the writes themselves (e.g. a disk error) can still leave a partial slice.
 """
 function write_output!(writer::NetCDFOutputWriter, step::Integer, time::Real, fields::NamedTuple)
     ds = writer.ds
     for name in writer.field_names
         haskey(fields, name) || error("write_output!: field \"$name\" not provided (writer was built with field_names = $(writer.field_names))")
+        field, expected = fields[name], (writer.grid.Nx, writer.grid.Ny)
+        field isa AbstractArray && (size(field, 1), size(field, 2)) == expected && length(field) == prod(expected) ||
+            throw(DimensionMismatch("write_output!: field \"$name\" has size $(size(field)), the grid $expected"))
     end
     idx = size(ds["step"], 1) + 1
     ds["step"][idx] = Int(step)

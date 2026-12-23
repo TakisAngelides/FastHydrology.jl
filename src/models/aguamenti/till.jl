@@ -105,11 +105,11 @@ Advance the till effective stress over `dt` towards the interfacial `N`, Eqs. (2
 2. `N_t_new = N_t^dagger + (N_t - N_t^dagger) exp(-dt/T_t)` (Eq. 28b), the exact solution of Eq. (19b)
    for `N`, `T_t` and `dH_dt` held over the step, so stable for any `dt`;
 3. `N_t_new` clipped to the bounds of Eq. (18);
-4. `demand`, the exchange averaged over the step, positive into the till [m/s]: the water taken up from the stress
-   after the undrained increment, `N_t + dN_u`, to `N_t_new` ([`till_water_uptake`](@ref)) over `dt`.
+4. `demand`, the exchange averaged over the step, positive into the till [m/s]: the water taken up from `N_t + dN_u/2`
+   to `N_t_new - dN_u/2` ([`till_water_uptake`](@ref)) over `dt`.
 
-`dN_u = (1 - B) rho_i g dH_dt dt` is the undrained increment, which exchanges no water; it is taken before the
-exchange, an error of first order in `dt` that vanishes for `dH_dt = 0`. An exchange limited by the bounds of
+`dN_u = (1 - B) rho_i g dH_dt dt` is the undrained increment, which exchanges no water; half of it is taken before the
+exchange and half after. An exchange limited by the bounds of
 Eqs. (9), (27) advances the till with [`till_stress_after_exchange`](@ref). `stiffness = eta_w h_t / (2 k_t T_t)`
 [Pa/m] is the change of `N_t` per metre of water at the start of the step. The interfacial `N` is
 clipped to the till bounds before Eq. (28a), so that the till never asks for water it cannot hold.
@@ -171,8 +171,8 @@ end
 $(TYPEDSIGNATURES)
 
 The till effective stress after exchanging `exchange` [m/s, positive into the till] over `dt`, starting
-from `N_t`: the undrained increment `dN_u = (1 - B) rho_i g dH`, then the water `exchange dt` by the storage law
-([`till_stress_after_uptake`](@ref)), clipped to the bounds of Eq. (18). With the unbounded exchange of
+from `N_t`: half the undrained increment `dN_u = (1 - B) rho_i g dH`, then the water `exchange dt` by the storage law
+([`till_stress_after_uptake`](@ref)), then the other half of `dN_u`, clipped to the bounds of Eq. (18). With the unbounded exchange of
 [`till_relax`](@ref) it is the Eq. (28b) value.
 """
 function till_stress_after_exchange(p::AguamentiParams, N_t, exchange, dt, h_t, p_i, dN_u = zero(N_t))

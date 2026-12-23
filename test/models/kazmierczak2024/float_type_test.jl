@@ -43,6 +43,38 @@
     _, tm32, t32 = build_model(Float32; scheme = ModifiedTarboton())
     @test eltype(tm32.routing_tape.w8) === Float32 && relerr(t32.N, t64.N) < 1e-3
 
+    # Under thick ice phi0 exceeds 2^24 and 2^25 Pa, where the 1 Pa step of the priority-flood fill is below the
+    # Float32 spacing (2 and 4 Pa): the filled hollows must still drain, and no water may be lost.
+    @testset "thick ice, $(nameof(typeof(scheme))), epsilon = $epsilon" for scheme in (Warner(), Quinn(), Tarboton()), epsilon in (1.0, 0.0)
+        function thick(T)
+            grid = ArrayHydroGrid(Nx, Ny, (0.0, Nx * dx), (0.0, Ny * dx); T)
+            x = [(i - 0.5) * dx for i in 1:Nx, j in 1:Ny]; y = [(j - 0.5) * dx for i in 1:Nx, j in 1:Ny]
+            h = 4500 .- 0.03 .* x                                                                # 4.5 to 2.1 km
+            b = 300 .* sin.(x ./ 3e3) .* cos.(y ./ 4e3)
+            z = zeros(Nx, Ny); G = fill(1e-6, Nx, Ny) .* FastHydrology.KAZMIERCZAK_DEFAULT_L_W
+            model = KazmierczakHydroModel(grid, z, z, z .+ 1e-24, G, z; coupling_length_kamb86 = 0.0, dissipation_melt = false,
+                        dissipation_verbose = false, routing_scheme = scheme, fill_algorithm = PriorityFloodFill(; epsilon))
+            state = HydroState(grid, HydroMask([i < Nx ? GROUNDED : OCEAN for i in 1:Nx, j in 1:Ny]), h, b)
+            update_steady_state!(model, grid, state)
+            return model, state
+        end
+        (m64, s64), (m32, s32) = thick(Float64), thick(Float32)
+        phi0, filled = m32.phi0, m32.phi0_filled
+        raised = [I for I in CartesianIndices(filled) if I[1] < Nx && filled[I] > phi0[I]]
+        @test count(I -> phi0[I] > 2^25, raised) > 10 && count(I -> 2^24 < phi0[I] < 2^25, raised) > 10
+        @test maximum(filled[raised] .- phi0[raised]) > 1e4                                      # real hollows
+        W = m32.routing_tape.w8
+        @test all(isapprox(sum(@view W[:, i, j]), 1; atol = 1e-5) for i in 1:Nx-1, j in 1:Ny)    # no grounded sink
+        # volume flux from the last grounded column into the ocean column
+        function outflow(m)
+            w8, off = m.routing_tape.w8, FastHydrology.ROUTE_OFFSETS
+            return sum(Float64(m.psi_out[Nx-1, j]) * sum(Float64(w8[d, Nx-1, j]) for d in axes(w8, 1) if off[d][1] == 1) for j in 1:Ny)
+        end
+        source = sum(m64.mdot_total[1:Nx-1, :]) * dx * dx / m64.rho_w
+        @test outflow(m64) ≈ source rtol = 1e-10
+        @test outflow(m32) ≈ source rtol = 1e-4
+    end
+
     # a cache built for one float type is rebuilt, not reused, for another
     ref = Ref{Any}(nothing)
     c64 = FastHydrology.get_fft_conv_cache!(ref, Float64, 20, 15, 2, 1)
